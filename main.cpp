@@ -19,6 +19,8 @@
 #include <boost/algorithm/string.hpp>
 #include <sys/stat.h>
 #include <regex>
+#include <cstdio>
+#include <algorithm>
 #include "src/utils/Example.h"
 #include "src/PointSetModel.h"
 #include "src/KDE.h"
@@ -67,6 +69,7 @@ int main(int argc, char** argv) {
     unsigned int multiple = 37, trials=21371;
 
     unsigned int totalModels=1, totalPhasesForSeeded=1, neighborContactMin=4;
+    float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
 
     std::string sym, prefix, maskFile, seedFile, phaseFile, hFile, anchorFile, consFile, fileList, histoFile;
     bool reduce=false, cemap=false, kdemap=false, makeSeed=false, mask=false, useCylinder=false, histo=false;
@@ -173,10 +176,13 @@ int main(int argc, char** argv) {
             ("KDEmap", po::bool_switch(&kdemap), "List of files to make estimated map")
             ("cemap", po::bool_switch(&cemap), "CROSS-ENTROPY MAP from list of aligned models")
             ("makeSeed", po::bool_switch(&makeSeed), "create seed model from list of aligned models")
-            ("useUnSmoothed", po::bool_switch(&useUnSmoothed), "Use Smoothed IofQ data (default)")
+            ("useUnSmoothed", po::bool_switch(&useUnSmoothed), "Fit the unsmoothed I(q) (default: smoothed working set)")
             ("toppercent", po::value<float>(&toppercent), "TOP PERCENT of trials to select per round for CE optimization")
             ("example", po::value<std::string>(&example), "anchor, helical")
             ("histogram", po::bool_switch(&histo), "")
+            ("mass", po::value<float>(&massKDa), "molecular mass (kDa): with --cemap also write a mass-constrained map with a hydration shell (refined_density_mass_*)")
+            ("shellContrast", po::value<float>(&shellContrast)->default_value(shellContrast), "hydration shell electron density above bulk (e/A^3) for the mass map")
+            ("particleDensity", po::value<float>(&particleDensity), "particle electron density (e/A^3) for the mass map, default 0.535 e/Da over the dry volume (protein ~0.44)")
             ;
 
     po::positional_options_description positionalOptions;
@@ -291,17 +297,48 @@ int main(int argc, char** argv) {
             PofRData prdata(prfile, false);
 
             densrefine::Options options;
+            auto & iofqToFit = useUnSmoothed ? workingset : workingsetSmoothed;
 
-            // total density from the mass; without a mass option, from the Porod volume of the P(r) file
-            // (protein: about 1.6 A^3 per Da hydrated -> kDa = V / 1600)
-            options.massKDa = prdata.getVolume()/1600.0;
+            /*
+             * Two maps from the same aligned set:
+             *  VOLUME map (always): total density from the Porod volume (protein: about 1.6 A^3 per Da hydrated,
+             *     kDa = V / 1600), hydration contrast scanned (comes out ~0 because the prior is the hydrated envelope).
+             *     Describes the hydrated, ensemble-averaged particle; its Rg matches the SAXS Rg.
+             *  MASS map (--mass kDa): total density from the mass (dry volume), hydration shell at a fixed contrast
+             *     (--shellContrast above bulk, particle density from --particleDensity or 0.535 e/Da). Describes one dry
+             *     particle; its Rg should be the particle's own. It fits worse than the volume map when the solution is
+             *     an ensemble (or the mass is wrong).
+             */
+            const double porodVolume = prdata.getVolume();
+            options.massKDa = porodVolume/1600.0;
             if (options.massKDa <= 0) throw std::invalid_argument("  ERROR => cemap needs VOLUME in the P(r) file for the mass");
             logger("MASS FROM POROD VOLUME (kDa)", formatNumber((float)options.massKDa, 1));
             options.spacing = 0;   // take 2 x EDGE RADIUS of the aligned set
 
             DensityMapper dm(maskFile);
-            dm.refineModelDensity(workingsetSmoothed, &prdata, options);
-            //
+            const densrefine::LambdaResult volumeResult = dm.refineModelDensity(iofqToFit, &prdata, options, "refined_density");
+
+            if (vm.count("mass")){
+                if (massKDa <= 0) throw std::invalid_argument("  ERROR => --mass must be > 0 (kDa)");
+                densrefine::Options massOptions = options;
+                massOptions.massKDa = massKDa;
+                massOptions.shellContrast = shellContrast;
+                massOptions.particleDensity = particleDensity;
+                logger("MASS MAP: MASS (kDa)", formatNumber(massKDa, 1));
+                const densrefine::LambdaResult massResult = dm.refineModelDensity(iofqToFit, &prdata, massOptions, "refined_density_mass");
+
+                const double vDry = options.specvol*1.66054*massKDa*1000.0;
+                printf("\n  densrefine VOLUME vs MASS map\n");
+                printf("    %-8s %10s %10s %8s %6s %7s %7s\n", "map", "volume A^3", "chi2 work", "free", "DW", "lambda", "Rg");
+                printf("    %-8s %10.0f %10.3f %8.3f %6.2f %7.1f %7.2f   refined_density_*\n", "volume", options.specvol*1.66054*options.massKDa*1000.0,
+                       volumeResult.chiW, volumeResult.chiF, volumeResult.dw, volumeResult.lambda, volumeResult.rg);
+                printf("    %-8s %10.0f %10.3f %8.3f %6.2f %7.1f %7.2f   refined_density_mass_*\n", "mass", vDry,
+                       massResult.chiW, massResult.chiF, massResult.dw, massResult.lambda, massResult.rg);
+                printf("    Porod volume / dry volume of the mass : %.2f  (1600/(1.66054 x specvol x 1000) = %.2f expected for a compact protein)\n",
+                       porodVolume/vDry, 1600.0/(options.specvol*1.66054*1000.0));
+                printf("    chi2 free mass / volume               : %.2f  (well above 1: one compact state at this mass does not explain I(q))\n\n",
+                       massResult.chiF/std::max(1e-12, volumeResult.chiF));
+            }
             return SUCCESS;
 //            PofRData data(datfiles[0], false);
 //            bead_radius = (float)(0.4999999999 * (data.getBinWidth()));

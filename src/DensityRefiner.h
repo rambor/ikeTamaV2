@@ -21,6 +21,9 @@
 //   density     rho_i in [0,1] on HCP lattice points (spacing a); support = KDE of the aligned set above a
 //               threshold, dilated by a few lattice shells
 //   amplitude   a_i = rho_i + eta (1 - rho_i)(1 - exp(-1.5 * sum_{nbr j} rho_j))   (hydration layer, contrast eta)
+//               eta is scanned (0..0.6, best chi2 of the prior), or fixed: Options::eta, or from electron densities when
+//               Options::shellContrast > 0 (mass-constrained map): eta = shell excess / particle contrast x
+//               shell thickness / lattice layer (a sqrt(2/3)).
 //   I(q)        = c * F(q)^2 * sum_k S_k sinc(q d_k) + b,  S_k = sum of a_i a_j over the pairs in distance shell k.
 //               HCP distances are discrete (3 d^2/a^2 is an integer), so a single-point change updates the S_k in
 //               O(points) and I(q) in O(shells x q); no Debye-factor table. Lattice shells closer than
@@ -37,6 +40,7 @@
 //               statistical noise of the best:  chi2_free <= min chi2_free * (1 + 2 sqrt(2 / N_free)).
 //               Small lambda lets the density drift into diffuse shapes that fit I(q) equally well (seen for dsDNA);
 //               this picks the model closest to the aligned set that the data cannot distinguish from the best fit.
+//   maps        MRC2014 (float32), rho Gaussian-splatted (sigma a/2) on a cubic grid of a/2, input frame.
 //
 #ifndef IKETAMA_DENSITYREFINER_H
 #define IKETAMA_DENSITYREFINER_H
@@ -80,6 +84,12 @@ struct Options {
     std::string snapshotPrefix;
     std::vector<double> lambdas{0, 1, 3, 10, 30, 100, 300};   // one value = no selection
     bool verbose = true;
+    // hydration contrast of the shell term a_i = rho_i + eta (1 - rho_i)(1 - exp(-1.5 sum_nbr rho_j))
+    double eta = -1.0;                // fixed eta (units of the particle contrast); < 0 = from shellContrast, else scanned 0..0.6
+    double shellContrast = 0.0;       // hydration shell electron density above bulk (e/A^3), e.g. 0.03; > 0 fixes eta (mass map)
+    double particleDensity = 0.0;     // particle electron density (e/A^3); 0 = 0.535 e/Da over specvol (protein ~0.44)
+    double solventDensity = 0.334;    // bulk water (e/A^3)
+    double shellThickness = 3.0;      // hydration layer thickness (A); scaled to one lattice layer a sqrt(2/3)
 };
 
 struct LambdaResult {
@@ -97,7 +107,7 @@ public:
     void setPrTarget(const std::vector<double> &probabilityPerBin, const std::function<int(double)> &binOfDistance);
 
     void run();                                        // all lambdas, then the choice
-    void write(const std::string &prefix) const;       // _map.xplor _start_map.xplor _density.pdb _beads.pdb _fit.dat
+    void write(const std::string &prefix) const;       // _map.mrc _start_map.mrc _density.pdb _beads.pdb _fit.dat
 
     // results
     const std::vector<LambdaResult> & results() const { return lambdaResults; }
@@ -146,7 +156,7 @@ private:
     LambdaResult anneal(double lambda) const;
     void writeSnapshotHeader(FILE *f) const;
     void writeSnapshot(FILE *f, const State &st, long step, long total, double temperature, double lambda) const;
-    void writeXPLOR(const std::string &fn, const std::vector<double> &rho) const;
+    void writeMap(const std::string &fn, const std::vector<double> &rho, const std::string &title) const;   // MRC2014 (MRCWriter.h)
     void writePDB(const std::string &fn, const std::vector<double> &rho, const std::vector<int> &which, const std::string &remark) const;
 };
 

@@ -14,6 +14,7 @@
 // limitations under the License.
 //
 #include "DensityRefiner.h"
+#include "MRCWriter.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -98,6 +99,17 @@ Refiner::Refiner(const std::vector<V3> &beadsIn, const Data &data, const Options
     a = opt.spacing;
     const double Vcell = a*a*a/std::sqrt(2.0);
     const double Vdry = opt.specvol*1.66054*opt.massKDa*1000.0;   // A^3
+    // fixed hydration contrast from electron densities (mass-constrained map). A shell cell scatters eta x a particle
+    // cell: eta = (shell excess / particle contrast) x (shell thickness / lattice layer a sqrt(2/3)), at most one layer
+    if (opt.eta < 0 && opt.shellContrast > 0){
+        if (a <= 0) throw std::invalid_argument("DensityRefiner: lattice spacing must be set for a fixed hydration contrast");
+        const double rhoP = opt.particleDensity > 0 ? opt.particleDensity : 0.535/(opt.specvol*1.66054);   // protein ~0.44 e/A^3
+        const double contrast = rhoP - opt.solventDensity;
+        if (contrast <= 0) throw std::invalid_argument("DensityRefiner: particle electron density must exceed the solvent");
+        opt.eta = opt.shellContrast/contrast*std::min(1.0, opt.shellThickness/(a*std::sqrt(2.0/3.0)));
+        if (opt.verbose) printf("  densrefine: hydration shell %.3f e/A^3 over %.1f A, particle contrast %.3f e/A^3 (%.3f - %.3f) => eta %.3f (fixed)\n",
+                                opt.shellContrast, opt.shellThickness, contrast, rhoP, opt.solventDensity, opt.eta);
+    }
 
     // centre the aligned set; outputs are shifted back to the input frame
     centre = {0,0,0};
@@ -438,20 +450,24 @@ LambdaResult Refiner::anneal(double lam) const {
 }
 
 void Refiner::run(){
-    // hydration contrast: scan with the prior density
+    // hydration contrast: fixed (opt.eta >= 0, e.g. from Options::shellContrast) or scanned with the prior density
     State st; st.rho = rho0;
     std::vector<double> Ic;
-    double bestEta=0, bestChi=1e300;
-    for (int e10=0; e10<=12; e10++){
-        eta = 0.05*e10; computeAmplitudes(st); fullShellSums(st); icalc(st.S, Ic);
-        double cw, cf, dw; score(Ic, cw, cf, dw);
-        if (cw < bestChi){ bestChi=cw; bestEta=eta; }
+    const bool etaFixed = opt.eta >= 0;
+    if (etaFixed) eta = opt.eta;
+    else {
+        double bestEta=0, bestChi=1e300;
+        for (int e10=0; e10<=12; e10++){
+            eta = 0.05*e10; computeAmplitudes(st); fullShellSums(st); icalc(st.S, Ic);
+            double cw, cf, dw; score(Ic, cw, cf, dw);
+            if (cw < bestChi){ bestChi=cw; bestEta=eta; }
+        }
+        eta = bestEta;
     }
-    eta = bestEta;
     computeAmplitudes(st); fullShellSums(st); icalc(st.S, Ic);
     score(Ic, chiW0, chiF0, dw0); kl0 = prKL(st.S);
-    if (opt.verbose) printf("  densrefine start (aligned-set occupancy): eta %.2f | chi2 work %.3f free %.3f | DW %.2f | P(r) KL %.2e | Rg %.1f\n",
-                            eta, chiW0, chiF0, dw0, kl0, rg(rho0));
+    if (opt.verbose) printf("  densrefine start (aligned-set occupancy): eta %.2f (%s) | chi2 work %.3f free %.3f | DW %.2f | P(r) KL %.2e | Rg %.1f\n",
+                            eta, etaFixed ? "fixed" : "scanned", chiW0, chiF0, dw0, kl0, rg(rho0));
 
     const int L = (int)opt.lambdas.size();
     lambdaResults.assign(L, LambdaResult());
@@ -470,7 +486,8 @@ void Refiner::run(){
 }
 
 // ------------------------------------------------------------------ output
-void Refiner::writeXPLOR(const std::string &fn, const std::vector<double> &rho) const {
+// density map (MRC2014, float32): rho on the lattice, Gaussian-splatted (sigma a/2) onto a cubic grid of a/2
+void Refiner::writeMap(const std::string &fn, const std::vector<double> &rho, const std::string &title) const {
     const double h = 0.5*a, sigma = 0.5*a;
     std::vector<V3> P(pts); for (auto &p : P){ p.x+=centre.x; p.y+=centre.y; p.z+=centre.z; }
     double lo[3]={1e9,1e9,1e9}, hi[3]={-1e9,-1e9,-1e9};
@@ -488,20 +505,9 @@ void Refiner::writeXPLOR(const std::string &fn, const std::vector<double> &rho) 
             G[((size_t)z*ny + y)*nx + x] += rho[i]*std::exp(-(dx*dx+dy*dy+dz*dz)/(2*sigma*sigma));
         }
     }
-    FILE *f = fopen(fn.c_str(), "w");
-    if (!f) throw std::runtime_error("cannot write " + fn);
-    fprintf(f, "\n       2 !NTITLE\nREMARK  densrefine: refined density against I(q)\nREMARK  rho on HCP lattice, Gaussian-splatted\n");
-    fprintf(f, "%8d%8d%8d%8d%8d%8d%8d%8d%8d\n", nx, mn[0], mx[0], ny, mn[1], mx[1], nz, mn[2], mx[2]);
-    fprintf(f, "%12.5E%12.5E%12.5E%12.5E%12.5E%12.5E\nZYX\n", nx*h, ny*h, nz*h, 90.0, 90.0, 90.0);
-    double mean=0, sd=0; for (double v : G) mean += v; mean /= G.size(); for (double v : G) sd += (v-mean)*(v-mean); sd = std::sqrt(sd/G.size());
-    for (int z=0; z<nz; z++){
-        fprintf(f, "%8d\n", z);
-        size_t n=0;
-        for (int y=0; y<ny; y++) for (int x=0; x<nx; x++){ fprintf(f, "%12.5E", G[((size_t)z*ny+y)*nx+x]); if (++n % 6 == 0) fprintf(f, "\n"); }
-        if (n % 6) fprintf(f, "\n");
-    }
-    fprintf(f, "   -9999\n%12.4E%12.4E\n", mean, sd);
-    fclose(f);
+    const int start[3] = {mn[0], mn[1], mn[2]};
+    char line[96]; snprintf(line, sizeof line, "densrefine: lattice %.3f A, Gaussian splat sigma %.3f A, voxel %.3f A", a, sigma, h);
+    mrcio::writeMRC(fn, G, nx, ny, nz, start, h, {"densrefine: " + title, line});
 }
 
 void Refiner::writePDB(const std::string &fn, const std::vector<double> &rho, const std::vector<int> &which, const std::string &remark) const {
@@ -537,8 +543,9 @@ void Refiner::write(const std::string &prefix) const {
     std::stable_sort(ord.begin(), ord.end(), [&](int x, int y){ return best.rho[x] > best.rho[y]; });
     double acc=0; std::vector<int> top; for (int i : ord){ if (acc >= target) break; top.push_back(i); acc += 1.0; }
     writePDB(prefix + "_beads.pdb", best.rho, top, "refined bead model: highest-density points, dry volume");
-    writeXPLOR(prefix + "_map.xplor", best.rho);
-    writeXPLOR(prefix + "_start_map.xplor", rho0);
+    char title[80]; snprintf(title, sizeof title, "refined density against I(q), lambda %g, eta %.3f", best.lambda, eta);
+    writeMap(prefix + "_map.mrc", best.rho, title);
+    writeMap(prefix + "_start_map.mrc", rho0, "start density (aligned-set occupancy, the prior)");
 }
 
 } // namespace densrefine
