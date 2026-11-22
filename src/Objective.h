@@ -25,7 +25,7 @@
 #include "sastools/DataBase.h"
 #include "sastools/PofRData.h"
 #include "sastools/IofQData.h"
-#include "sastools/Utils.h"
+#include "sastools/utils.h"
 
 class Objective {
     // HASH KEY => DATA

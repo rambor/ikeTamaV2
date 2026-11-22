@@ -287,16 +287,17 @@ int main(int argc, char** argv) {
             std::string prfile = (endsWith(datfiles[0], "_pr.dat")) ? datfiles[0] : (endsWith(datfiles[1], "_pr.dat")) ? datfiles[1] : throw std::invalid_argument("  ERROR => No PR file specified :");;
             std::string sxfile = (endsWith(datfiles[0], "_sx.dat")) ? datfiles[0] : (endsWith(datfiles[1], "_sx.dat")) ? datfiles[1] : throw std::invalid_argument("  ERROR => No SX file specified :");;
 
+            PofRData prdata(prfile, false);
+            densrefine::Options options;
+
             IofQData iofqdata = IofQData(sxfile, false);
             iofqdata.extractData();
+            if (iofqdata.getDmax() <= 0) iofqdata.setDmax(prdata.getDmax());   // no DMAX line in the _sx file
+            iofqdata.setSeed(options.seed);              // the same working set (and densrefine result) every run
             iofqdata.makeWorkingSet();
             auto workingset = iofqdata.getWorkingSet();
             auto workingsetSmoothed = iofqdata.getWorkingSetSmoothed();
             float qmax = iofqdata.getQmax();
-
-            PofRData prdata(prfile, false);
-
-            densrefine::Options options;
             auto & iofqToFit = useUnSmoothed ? workingset : workingsetSmoothed;
 
             /*

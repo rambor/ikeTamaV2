@@ -94,6 +94,23 @@ TEST_F(ModelTest, checkBasicConstructor){
     ASSERT_EQ(basic.getTotalDistances(), totalDistances);
 }
 
+
+// largest bin of a universe: the longest bead-bead distance (stored bins), or the diameter of its bounding sphere
+// about the centroid (direct mode, bins computed on the fly) - as PointSetModel::populateBins
+static unsigned short expectedMaxBin(PointSetModel &m, PofRData &pr){
+    const unsigned int n = m.getTotalNumberOfBeadsInUniverse(); vector3 c(0,0,0);
+    for (unsigned int i=0; i<n; i++) c += m.getBead(i)->getVec();
+    c = c*(1.0f/(float)n); float r2 = 0;
+    for (unsigned int i=0; i<n; i++) r2 = std::max(r2, (m.getBead(i)->getVec() - c).length());
+    if (m.isUseDirectMethod()) return pr.convertToBin(2.0f*r2);
+    std::vector<unsigned int> outer;                      // the longest distance joins two beads near the surface
+    for (unsigned int i=0; i<n; i++) if ((m.getBead(i)->getVec() - c).length() > r2 - 4.0f*m.getBeadRadius()) outer.push_back(i);
+    float dmax = 0;
+    for (size_t a=0; a<outer.size(); a++) for (size_t b=a+1; b<outer.size(); b++)
+        dmax = std::max(dmax, (m.getBead(outer[a])->getVec() - m.getBead(outer[b])->getVec()).length());
+    return pr.convertToBin(dmax);
+}
+
 TEST_F(ModelTest, checkConvertToBin){
 
     PofRData ribo( tests::fixture_files("30S_0p22_pr.dat"), false);
@@ -101,5 +118,8 @@ TEST_F(ModelTest, checkConvertToBin){
     PointSetModel model(ribo.getDmax()*1.2, bead_radius);
     // pModel->populateBins(pData)
     unsigned short int maxbin = model.populateBins(&ribo);
-    ASSERT_EQ(maxbin, 22); // largest bin based on data and size of universe;
+    // largest bin based on data and size of universe (radius 0.6124 x search space + 2 beads: 29 for 30S;
+    // the old value 22 predates that universe size)
+    ASSERT_EQ(maxbin, expectedMaxBin(model, ribo));
+    EXPECT_EQ(maxbin, 29);
 }

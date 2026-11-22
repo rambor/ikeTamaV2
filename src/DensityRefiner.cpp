@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <random>
 #include <stdexcept>
@@ -31,12 +33,15 @@ namespace densrefine {
 
 static inline double d2(const V3 &a, const V3 &b){ double dx=a.x-b.x, dy=a.y-b.y, dz=a.z-b.z; return dx*dx+dy*dy+dz*dz; }
 
+// finite test that survives -ffast-math (-ffinite-math-only lets the compiler fold std::isfinite to true)
+static inline bool finiteBits(double v){ uint64_t u; std::memcpy(&u, &v, sizeof u); return ((u >> 52) & 0x7FF) != 0x7FF; }
+
 unsigned int Data::freeCount() const { return (unsigned int)std::count(isFree.begin(), isFree.end(), 1); }
 
 Data makeData(const std::vector<double> &q, const std::vector<double> &I, const std::vector<double> &sigma, int rebin){
     std::vector<double> qq, II, ss;
     for (size_t i=0; i<q.size() && i<I.size() && i<sigma.size(); i++){
-        if (q[i] <= 0 || sigma[i] <= 0 || !std::isfinite(I[i])) continue;
+        if (!finiteBits(q[i]) || !finiteBits(I[i]) || !finiteBits(sigma[i]) || q[i] <= 0 || sigma[i] <= 0) continue;
         qq.push_back(q[i]); II.push_back(I[i]); ss.push_back(sigma[i]);
     }
     if (rebin <= 0) rebin = std::max(1, (int)std::lround(qq.size()/150.0));

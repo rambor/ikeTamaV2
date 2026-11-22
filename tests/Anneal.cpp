@@ -38,8 +38,11 @@ TEST_F(AnnealerTest, basicPrLoadTest){
     Anneal anneal(0.001, 0.44, 1234, text, 0.01, 0.01, 0.02, 0.03, 0.02, 45, 0.12, interconnectivityCutOff);
     anneal.fillPrBinsAndAssignTotalBin(&basic, &ribo30S);
 
-    // maxBin should be adjusted to 19 for ribo data, 150 is too small for dmax
-    ASSERT_EQ(anneal.getMaxBin(), 23);
+    // maxBin = largest bin of the universe + 1, at least the Shannon bins of the data (30 for 30S with the
+    // current universe, radius 0.6124 x search space + 2 beads; the old value 23 predates it)
+    const unsigned int universeBins = basic.populateBins(&ribo30S) + 1u;
+    ASSERT_EQ(anneal.getMaxBin(), std::max(universeBins, ribo30S.getShannonBins()));
+    EXPECT_EQ(anneal.getMaxBin(), 30u);
 }
 
 TEST_F(AnnealerTest, getUseableNeighborFromSetTest){
