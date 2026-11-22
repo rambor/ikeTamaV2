@@ -85,6 +85,7 @@ public:
     }
 
     float currentVolume() const { return committed.volume; }
+    bool contains(unsigned int x) const { return inside(x); }   // lattice point inside (or on) the committed hull
 
     // v/wl already describe the trial set
     float afterAdd(unsigned int x, const std::vector<unsigned int> & v, unsigned int wl){

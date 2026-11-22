@@ -20,6 +20,7 @@
 #include <cfloat>
 #include <sastools/PDBModel.h>
 #include "PointSetModel.h"
+#include <functional>
 
 /**
  * Create the Universe
@@ -773,36 +774,9 @@ void PointSetModel::createDistancesAndConvertToSphericalCoordinates(){
             float invCutOff = 1.0f/cutOffNeighbor;
 
             std::cout << "*******************           POPULATING NEIGHBORS         *******************" << std::endl;
-            for (unsigned int n=0; n < number_of_beads; n++) {
-
-                const vector3 * pCurrentVec = &(beads[n].getVec());
-                // populate distance matrix as 1-D
-                // very slow, for each bead, calculate distances to every other bead and determine neighbors
-                unsigned int count=0;
-                for(unsigned int m=0; m < n; m++){
-                    diff = (*pCurrentVec) - (&(beads[m]))->getVec();
-                    ratio = diff.length()*invCutOff;
-                    if (diff.length() <= cutOffNeighbor || (std::abs(1.0f - ratio) < 100*FLT_EPSILON) ){
-                        neighbors[sizeOfNeighborhood*n + count] = m;
-                        count++;
-                    }
-                }
-
-                for(unsigned int m=(n+1); m < number_of_beads; m++){
-                    diff = (*pCurrentVec) - (&(beads[m]))->getVec();
-                    ratio = diff.length()*invCutOff;
-                    if (diff.length() <= cutOffNeighbor || (std::abs(1.0f - ratio) < 100*FLT_EPSILON)){
-                        neighbors[sizeOfNeighborhood*n + count] = m;
-                        count++;
-                    }
-                }
-
-                if (count > 12){
-                    throw std::invalid_argument("NEIGHBOR COUNT TOO HIGH ");
-                }
-
-                bead_indices[n] = n;
-            }
+            // same lists as the all-pairs loop (same test, ascending index), from the 27 grid cells around each bead
+            populateNeighborsFromGrid([&](float d){ ratio = d*invCutOff; return d <= cutOffNeighbor || (std::abs(1.0f - ratio) < 100*FLT_EPSILON); }, true);
+            for (unsigned int n=0; n < number_of_beads; n++) bead_indices[n] = n;
 
             std::cout << "*******************            FINISHED NEIGHBORS          *******************" << std::endl;
 
@@ -829,29 +803,9 @@ void PointSetModel::createDistancesAndConvertToSphericalCoordinates(){
              * count should be atomic
              */
             unsigned int * pB = bead_indices.data();
-
-            for (unsigned int n=0; n < number_of_beads; n++) {
-                pB[n] = n;
-                const vector3 * pCurrentVec = &(beads[n].getVec());
-                // populate distance matrix as 1-D
-                // very slow, for each bead, calculate distances to every other bead and determine neighbors
-                unsigned int count=0;
-                for(unsigned int m=0; m < n; m++){
-                    diff = (*pCurrentVec) - (&(beads[m]))->getVec();
-                    if (diff.length() < cutOffNeighbor){
-                        neighbors[sizeOfNeighborhood*n + count] = m;
-                        count++;
-                    }
-                }
-
-                for(unsigned int m=(n+1); m < number_of_beads; m++){
-                    diff = (*pCurrentVec) - (&(beads[m]))->getVec();
-                    if (diff.length() < cutOffNeighbor){
-                        neighbors[sizeOfNeighborhood*n + count] = m;
-                        count++;
-                    }
-                }
-            }
+            for (unsigned int n=0; n < number_of_beads; n++) pB[n] = n;
+            // same lists as the all-pairs loop (same test, ascending index), from the 27 grid cells around each bead
+            populateNeighborsFromGrid([&](float d){ return d < cutOffNeighbor; }, false);
 
             std::cout << "*******************            FINISHED NEIGHBORS          *******************" << std::endl;
         }
@@ -863,6 +817,49 @@ void PointSetModel::createDistancesAndConvertToSphericalCoordinates(){
     }
 }
 
+
+/**
+ * neighbour lists from a uniform grid of cells of edge cutOffNeighbor: a bead's neighbours (closer than the cut-off)
+ * are in the 27 cells around it. Candidates are tested with isNeighbor(distance) and listed in ascending index, so the
+ * lists are identical to the all-pairs loops this replaces (O(N) instead of O(N^2): 30S at qmax 0.316, 365,000 lattice
+ * points, took 47 min). checkCount: throw if a bead has more than 12 neighbours (as the direct-mode loop did).
+ */
+void PointSetModel::populateNeighborsFromGrid(const std::function<bool(float)> & isNeighbor, bool checkCount){
+    if (number_of_beads == 0) return;
+    vector3 lo = beads[0].getVec(), hi = beads[0].getVec();
+    for (unsigned int n=1; n < number_of_beads; n++){ const vector3 & v = beads[n].getVec();
+        lo.x = std::min(lo.x, v.x); lo.y = std::min(lo.y, v.y); lo.z = std::min(lo.z, v.z);
+        hi.x = std::max(hi.x, v.x); hi.y = std::max(hi.y, v.y); hi.z = std::max(hi.z, v.z); }
+    const float cell = cutOffNeighbor*1.0001f + 1.0e-4f;     // every pair within the cut-off is in adjacent cells
+    const int nx = (int)((hi.x - lo.x)/cell) + 1, ny = (int)((hi.y - lo.y)/cell) + 1, nz = (int)((hi.z - lo.z)/cell) + 1;
+    auto cellOf = [&](const vector3 & v, int & cx, int & cy, int & cz){
+        cx = std::min(nx-1, (int)((v.x - lo.x)/cell)); cy = std::min(ny-1, (int)((v.y - lo.y)/cell)); cz = std::min(nz-1, (int)((v.z - lo.z)/cell)); };
+    std::vector<unsigned int> start((size_t)nx*ny*nz + 1, 0), order(number_of_beads);   // beads sorted by cell (counting sort)
+    std::vector<unsigned int> cellIndex(number_of_beads);
+    for (unsigned int n=0; n < number_of_beads; n++){ int cx, cy, cz; cellOf(beads[n].getVec(), cx, cy, cz);
+        cellIndex[n] = (unsigned int)(((size_t)cz*ny + cy)*nx + cx); start[cellIndex[n] + 1]++; }
+    for (size_t c=1; c < start.size(); c++) start[c] += start[c-1];
+    { std::vector<unsigned int> fill(start.begin(), start.end() - 1); for (unsigned int n=0; n < number_of_beads; n++) order[fill[cellIndex[n]]++] = n; }
+    std::vector<unsigned int> found;
+    for (unsigned int n=0; n < number_of_beads; n++){
+        const vector3 & v = beads[n].getVec(); int cx, cy, cz; cellOf(v, cx, cy, cz);
+        found.clear();
+        for (int z = std::max(0, cz-1); z <= std::min(nz-1, cz+1); z++)
+            for (int y = std::max(0, cy-1); y <= std::min(ny-1, cy+1); y++)
+                for (int x = std::max(0, cx-1); x <= std::min(nx-1, cx+1); x++){
+                    const size_t c = ((size_t)z*ny + y)*nx + x;
+                    for (unsigned int k = start[c]; k < start[c+1]; k++){
+                        const unsigned int m = order[k]; if (m == n) continue;
+                        const vector3 diff = v - beads[m].getVec();
+                        if (isNeighbor(diff.length())) found.push_back(m);
+                    }
+                }
+        std::sort(found.begin(), found.end());
+        if (checkCount && found.size() > 12) throw std::invalid_argument("NEIGHBOR COUNT TOO HIGH ");
+        const size_t keep = std::min(found.size(), (size_t)sizeOfNeighborhood);
+        std::copy(found.begin(), found.begin() + keep, neighbors.begin() + (size_t)sizeOfNeighborhood*n);
+    }
+}
 
 /**
  * indices of lattice points that comprise neighborhood of lattice point at index

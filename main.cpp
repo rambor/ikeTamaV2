@@ -69,6 +69,7 @@ int main(int argc, char** argv) {
 
     unsigned int totalModels=1, totalPhasesForSeeded=1, neighborContactMin=4;
     float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
+    bool useGas = false; float gasSweeps = 40.0f, gasCondenseSweeps = 10.0f, gasAddRemove = 0.0f; unsigned long rngSeed = 0;   // gas-phase initial model
 
     std::string sym, prefix, maskFile, seedFile, phaseFile, hFile, anchorFile, consFile, fileList, histoFile;
     bool reduce=false, cemap=false, kdemap=false, makeSeed=false, mask=false, useCylinder=false, histo=false;
@@ -179,6 +180,11 @@ int main(int argc, char** argv) {
             ("toppercent", po::value<float>(&toppercent), "TOP PERCENT of trials to select per round for CE optimization")
             ("example", po::value<std::string>(&example), "anchor, helical")
             ("histogram", po::bool_switch(&histo), "")
+            ("gas", po::bool_switch(&useGas), "gas-phase initial model: global moves on D_KL + hull volume, then low-temperature condensation (instead of the CVX search)")
+            ("gasSweeps", po::value<float>(&gasSweeps)->default_value(gasSweeps), "gas moves = gasSweeps x N ln N (N beads)")
+            ("gasCondenseSweeps", po::value<float>(&gasCondenseSweeps)->default_value(gasCondenseSweeps), "condensation moves = gasCondenseSweeps x N ln N")
+            ("gasAddRemove", po::value<float>(&gasAddRemove)->default_value(gasAddRemove), "share of gas moves that add or remove a bead (default 0: number of beads fixed by the Porod volume; D_KL alone lets it drift down)")
+            ("rngSeed", po::value<unsigned long>(&rngSeed), "random seed (reproducible runs); default: from the clock")
             ("mass", po::value<float>(&massKDa), "molecular mass (kDa): with --cemap also write a mass-constrained map with a hydration shell (refined_density_mass_*)")
             ("shellContrast", po::value<float>(&shellContrast)->default_value(shellContrast), "hydration shell electron density above bulk (e/A^3) for the mass map")
             ("particleDensity", po::value<float>(&particleDensity), "particle electron density (e/A^3) for the mass map, default 0.535 e/Da over the dry volume (protein ~0.44)")
@@ -500,6 +506,9 @@ int main(int argc, char** argv) {
                               acceptanceRate,
                               interconnectivityCutOff
             );
+            if (rngSeed > 0) mainAnneal.setRandomSeed(rngSeed);
+            mainAnneal.setGasPhase(gasSweeps, gasCondenseSweeps);
+            mainAnneal.setGasAddRemove(gasAddRemove);
 
 
             /*
@@ -546,7 +555,8 @@ int main(int argc, char** argv) {
 
 
                 } else { // DE NOVO
-                    if (!mainAnneal.createInitialModelCVXHullDirect(&model, mainDataset, nameTo)) {
+                    if (!(useGas ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
+                                 : mainAnneal.createInitialModelCVXHullDirect(&model, mainDataset, nameTo))) {
                         return ERROR_UNHANDLED_EXCEPTION;
                     }
                     mainAnneal.refineHomogenousBodyASAHybridDirect(&model, mainDataset, prefix);
@@ -677,7 +687,8 @@ exit(0);
 
                         if (totalModels == 1){
 
-                            if (!mainAnneal.createInitialModelCVXHull(&model, mainDataset, nameTo)){
+                            if (!(useGas ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
+                                         : mainAnneal.createInitialModelCVXHull(&model, mainDataset, nameTo))){
                                 return ERROR_UNHANDLED_EXCEPTION;
                             }
                             mainAnneal.refineHomogenousBodyASAHybridEx(&model, mainDataset, prefix);

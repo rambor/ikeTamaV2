@@ -107,6 +107,13 @@ class Anneal {
     std::vector<Component> components;
 
     // random seed: 0 = seed from the clock / random_device as before; otherwise runs are reproducible
+    // gas phase (createInitialModelGasPhase)
+    float gasSweeps = 40.0f;          // gas moves = gasSweeps x N ln N (N beads)
+    float gasCondenseSweeps = 10.0f;  // low-temperature condensation moves = gasCondenseSweeps x N ln N
+    float gasHullShare = 0.1f;        // share of the energy carried by the hull term (renormalised as D_KL falls)
+    float gasLocal = 0.2f;            // share of gas moves placed next to an occupied bead (the rest: anywhere in the hull)
+    float gasAddRemove = 0.0f;        // share of gas moves that add or remove a bead (0: N fixed from the Porod volume;
+                                      // D_KL alone favours fewer beads and N drifts down, BSA_b 810 -> ~565)
     unsigned long rngSeed = 0;
     unsigned int seedForRun(unsigned int offset){
         if (rngSeed != 0) return (unsigned int)(rngSeed + offset);
@@ -229,6 +236,10 @@ public:
 
 
     bool createInitialModelCVXHull(PointSetModel *pModel, PofRData *pData, std::string name);
+    // gas-phase initial model (Annealer/GasPhase.cpp): global moves on KL + hull volume, then low-temperature condensation
+    bool createInitialModelGasPhase(PointSetModel *pModel, PofRData *pData, std::string name);
+    void setGasPhase(float sweeps, float condenseSweeps){ gasSweeps = sweeps; gasCondenseSweeps = condenseSweeps; }
+    void setGasAddRemove(float share){ gasAddRemove = share; }
     std::string refineHomogenousBodyASAHybridEx(PointSetModel *pModel, PofRData *pData, std::string outputname);
 
     bool createInitialModelSymmetry(PointSetModel *pModel, PofRData *pData);
@@ -468,6 +479,7 @@ public:
 
         //const int * ptr = &(beadsInUse.front());
         const unsigned int * ptr = beadsInUse.data();
+        if (pBin == nullptr){ directPr(removeMe, ptr, upperLimit, prBins, -1); return; }   // universe too large for stored bins (as addToPr)
 
         while(ptr[i] < removeMe && i < upperLimit){
             row = ptr[i];

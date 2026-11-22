@@ -19,6 +19,7 @@
 #define IKETAMA_MODEL_H
 #include <string>
 #include <vector>
+#include <functional>
 #include <math.h>
 #include <regex>
 #include <iostream>
@@ -126,6 +127,7 @@ public:
 
 
     bool isUseDirectMethod() const { return useDirectMethod; }
+    void populateNeighborsFromGrid(const std::function<bool(float)> & isNeighbor, bool checkCount);   // O(N) neighbour lists
 
     unsigned short int populateBins(PofRData * pData);
     // nullptr when the universe is too large to precompute bins (slow/direct mode): callers then bin on the fly
