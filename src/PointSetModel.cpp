@@ -1250,11 +1250,10 @@ void PointSetModel::writeSubModelToFile(unsigned int startIndex, unsigned int wl
         if (i%9999 == 0 && i > startIndex){ // reinitialize counter
             residueCnt = 1;
 
-            auto locale = (unsigned int)std::floor((double)i/9999.0);
-            locale = (locale >= 25) ? 25-locale : locale;
-            if (locale > 0){
-                chainID = chains[locale];
-            }
+            // cycle through the 25 chain IDs; (25 - locale) on an unsigned
+            // wrapped to a huge index for universes above ~260k beads
+            auto locale = (unsigned int)((i/9999) % chains.size());
+            chainID = chains[locale];
         }
 
         printAtomLine(pFile, residueCnt, chainID, residue_index, currentBead->getX(), currentBead->getY(), currentBead->getZ() );

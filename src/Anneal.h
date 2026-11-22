@@ -108,7 +108,7 @@ class Anneal {
 
     // random seed: 0 = seed from the clock / random_device as before; otherwise runs are reproducible
     // gas phase (createInitialModelGasPhase)
-    float gasSweeps = 40.0f;          // gas moves = gasSweeps x N ln N (N beads)
+    float gasSweeps = 10.0f;          // gas moves = gasSweeps x N ln N (N beads)
     float gasCondenseSweeps = 10.0f;  // low-temperature condensation moves = gasCondenseSweeps x N ln N
     float gasHullShare = 0.1f;        // share of the energy carried by the hull term (renormalised as D_KL falls)
     float gasLocal = 0.2f;            // share of gas moves placed next to an occupied bead (the rest: anywhere in the hull)
