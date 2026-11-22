@@ -14,7 +14,6 @@
 // limitations under the License.
 //
 //
-#include <boost/lexical_cast.hpp>
 #include "KDE.h"
 #include "EulerTour/EulerTour.h"
 
@@ -196,7 +195,7 @@ bool KDE::checkKDEFile(std::string file) {
 
     if (data.is_open()) {
 
-        boost::regex format("pdb");
+        std::regex format("pdb");
         std::string line;
 
         while(!data.eof()) //
@@ -210,11 +209,11 @@ bool KDE::checkKDEFile(std::string file) {
             }
 
             std::vector<std::string> tempLine;
-            boost::split(tempLine, line, boost::is_any_of("\t  "), boost::token_compress_on);
+            sastools::split(tempLine, line, "\t  ");
 
-            if(boost::regex_search(tempLine[0], format)){
+            if(std::regex_search(tempLine[0], format)){
                 std::cout << "  =>   CHECKING PDB COORDINATE FILE : " << tempLine[0] <<std::endl;
-                if (!boost::filesystem::exists(tempLine[0])){
+                if (!std::filesystem::exists(tempLine[0])){
                     throw std::invalid_argument("** ERROR => FILE NOT FOUND : " + tempLine[0]);
                 }
                 pdbfiles.push_back(tempLine[0]);
@@ -399,7 +398,7 @@ void KDE::writeCoordinatesToFile(std::string name, std::vector<vector3> & coords
         }
         chain = alphabet[chainIndex];
         vector3 vec = *(pVec + n);
-        residue_index = boost::lexical_cast<std::string>(residueIndex);
+        residue_index = std::to_string(residueIndex);
         fprintf(pFile, "ATOM  %5i %4s %3s %1s%4s    %8.3f%8.3f%8.3f  1.00100.00\n", n+1, atom.c_str(), resi.c_str(), chain.c_str(), residue_index.c_str(), vec.x, vec.y, vec.z );
         residueIndex++;
     }

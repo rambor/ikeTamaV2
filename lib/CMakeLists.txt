@@ -44,6 +44,7 @@ addToIt(DataToDensrefine)
 addToIt(MRCWriter)
 addToIt(RegressionDataInput)
 addToIt(RegressionDensrefine)
+addToIt(CommandLine)
 
 set(TEST_OBJ ${CMAKE_PROJECT_NAME}_test) # picked up in CLION
 list(APPEND CPP_FILES "${CMAKE_SOURCE_DIR}/src/DensityRefiner.cpp")
@@ -52,7 +53,6 @@ MESSAGE("** TEST FILES => ${CPP_FILES}")
 add_executable(${TEST_OBJ} ${CPP_FILES})
 
 target_link_libraries(${TEST_OBJ}
-        ${BOOST_FILESYSTEM_LIB} ${BOOST_PO_LIB} ${BOOST_RANDOM_LIB} ${BOOST_REGEX_LIB} ${BOOST_SYSTEM_LIB}
         ${QHULL_LIB} ${QHULLCPP_LIB} ${SASTools_LIB} gtest gtest_main)
 
 # ctest: fast unit tests (seconds) and the regression runs (about a minute, densrefine on BSA_b)

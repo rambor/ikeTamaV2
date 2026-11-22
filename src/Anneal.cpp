@@ -1265,14 +1265,14 @@ bool Anneal::setAnchorPoints(std::string anchorFileName, std::string pdbFile, Po
     std::string line;
 
     std::ifstream anchorFile (anchorFileName.c_str());
-    boost::regex pdbStart("ATOM");
-    boost::regex residue("RESID");
-    boost::regex lineFormat("\\w+\\s+[0-9]+\\s+\\w+[A-Z0-9]+", boost::regex::icase);
-    boost::regex component_id("COMPONENT_ID");
-    boost::regex volume("VOLUME");
-    boost::regex chain("CHAIN");
-    boost::regex wat("HOH");
-    boost::regex hash("#");
+    std::regex pdbStart("ATOM");
+    std::regex residue("RESID");
+    std::regex lineFormat("\\w+\\s+[0-9]+\\s+\\w+[A-Z0-9]+", std::regex::icase);
+    std::regex component_id("COMPONENT_ID");
+    std::regex volume("VOLUME");
+    std::regex chain("CHAIN");
+    std::regex wat("HOH");
+    std::regex hash("#");
 
     auto pdbResIDs = pdbModel.getResIDIterator();
     std::vector<std::string>::const_iterator pdbAtomTypes = pdbModel.getAtomTypeIterator();
@@ -1295,7 +1295,7 @@ bool Anneal::setAnchorPoints(std::string anchorFileName, std::string pdbFile, Po
     if (anchorFile.is_open()) {
         while(!anchorFile.eof()) {
             std::getline(anchorFile, line);
-            boost::algorithm::trim(line);
+            sastools::trim(line);
             tempLine.push_back(line);
         }
     }
@@ -1308,12 +1308,12 @@ bool Anneal::setAnchorPoints(std::string anchorFileName, std::string pdbFile, Po
     try {
         for(auto it = tempLine.begin(); it != tempLine.end(); ++it) {
 
-            boost::split(splitLine, *it, boost::is_any_of("\t  "), boost::token_compress_on);
+            sastools::split(splitLine, *it, "\t  ");
 
-            if (!(*it).empty() && boost::regex_search(splitLine[0], component_id) && splitLine.size() == 4 && boost::regex_search(*it, volume)){
+            if (!(*it).empty() && std::regex_search(splitLine[0], component_id) && splitLine.size() == 4 && std::regex_search(*it, volume)){
                 components.emplace_back( Component(splitLine[1], stof(splitLine[3]), pModel) );
                 volumes.push_back(stof(splitLine[3]));
-            } else if ( boost::regex_search(splitLine[0], component_id) && !splitLine[0].empty()) {
+            } else if ( std::regex_search(splitLine[0], component_id) && !splitLine[0].empty()) {
                 throw std::invalid_argument( "COMPONENT ID or VOLUME NOT SPECIFIED : \n\t" + *it  + " \n");
             }
         }
@@ -1328,9 +1328,9 @@ bool Anneal::setAnchorPoints(std::string anchorFileName, std::string pdbFile, Po
     try {
         for(auto it = tempLine.begin(); it != tempLine.end(); ++it) {
 
-            boost::split(splitLine, *it, boost::is_any_of("\t  "), boost::token_compress_on);
+            sastools::split(splitLine, *it, "\t  ");
 
-            if (!(*it).empty() && boost::regex_search(splitLine[0], residue) && splitLine.size() == 6 && boost::regex_search(*it, component_id) && boost::regex_search(*it, chain)){
+            if (!(*it).empty() && std::regex_search(splitLine[0], residue) && splitLine.size() == 6 && std::regex_search(*it, component_id) && std::regex_search(*it, chain)){
 
                 // component_ID must be in the list, if not throw exception
                 std::string tempId = splitLine[5];
@@ -1350,7 +1350,7 @@ bool Anneal::setAnchorPoints(std::string anchorFileName, std::string pdbFile, Po
                     throw std::invalid_argument( "COMPONENT ID MISSING OR INCORRECT: \n\t" + *it  + " \n");
                 }
 
-            } else if ( !(*it).empty() && boost::regex_search(splitLine[0], residue) && splitLine.size() < 6 && boost::regex_search(*it, component_id) ) {
+            } else if ( !(*it).empty() && std::regex_search(splitLine[0], residue) && splitLine.size() < 6 && std::regex_search(*it, component_id) ) {
                 throw std::invalid_argument( "COMPONENT ID or RESID NOT SPECIFIED : \n\t" + *it  + " \n");
             }
         }

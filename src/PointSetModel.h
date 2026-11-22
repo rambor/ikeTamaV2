@@ -24,8 +24,8 @@
 #include <iostream>
 #include <sastools/Bead.h>
 #include <sastools/PofRData.h>
-#include <boost/regex.hpp>
-#include <boost/algorithm/string.hpp>
+#include <regex>
+#include "sastools/StringTools.h"
 #include <set>
 #include "SubUnit.h"
 #include "Anneal.h"

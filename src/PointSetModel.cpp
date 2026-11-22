@@ -225,12 +225,12 @@ PointSetModel::PointSetModel(std::string helicalfile, float beadradius){
     // screw symmetry is unknown along long dimesion
     if (data.is_open()) {
 
-        boost::regex pitchFormat("(pitch)|(PITCH)", boost::regex::icase); // zaxis
-        boost::regex widthFormat("(radius)|(RADIUS)", boost::regex::icase); // zaxis
-        boost::regex riseFormat("RISE", boost::regex::icase); // rise per subunit
-        boost::regex thetaFormat("theta", boost::regex::icase); // rise per subunit
-        boost::regex volumeFormat("(VOLUME)|(volume)", boost::regex::icase);
-        boost::regex pointGroupSymmetry("(C|D)[0-9]+", boost::regex::icase);
+        std::regex pitchFormat("(pitch)|(PITCH)", std::regex::icase); // zaxis
+        std::regex widthFormat("(radius)|(RADIUS)", std::regex::icase); // zaxis
+        std::regex riseFormat("RISE", std::regex::icase); // rise per subunit
+        std::regex thetaFormat("theta", std::regex::icase); // rise per subunit
+        std::regex volumeFormat("(VOLUME)|(volume)", std::regex::icase);
+        std::regex pointGroupSymmetry("(C|D)[0-9]+", std::regex::icase);
 
         //helicalVolume =
         // dmax divided by rise => total subUnits
@@ -238,24 +238,24 @@ PointSetModel::PointSetModel(std::string helicalfile, float beadradius){
 
         while(!data.eof()) {
             getline(data, line);
-            boost::algorithm::trim(line);
+            sastools::trim(line);
             std::vector<std::string> contents;
-            boost::split(contents, line, boost::is_any_of("\t  "), boost::token_compress_on);
+            sastools::split(contents, line, "\t  ");
             std::string first = std::string(contents[0]);
 
-            if (boost::regex_search(first, pointGroupSymmetry)){
+            if (std::regex_search(first, pointGroupSymmetry)){
                 this->symmetry = contents[1];
-            } else if (boost::regex_search(first, pitchFormat)){
+            } else if (std::regex_search(first, pitchFormat)){
                 this->zaxis = std::stof(contents[1]);
-            } else if (boost::regex_search(first, widthFormat)){
+            } else if (std::regex_search(first, widthFormat)){
                 this->yaxis = std::stof(contents[1]);
                 this->xaxis = std::stof(contents[1]);
                 std::cout << line << std::endl;
-            } else if (boost::regex_search(first, riseFormat)){
+            } else if (std::regex_search(first, riseFormat)){
                 this->risePerSubUnit = std::stof(contents[1]);
-            } else if (boost::regex_search(first, thetaFormat)){
+            } else if (std::regex_search(first, thetaFormat)){
                 this->rotationPerSubunit = std::stof(contents[1]);
-            } else if (boost::regex_search(first, volumeFormat)){
+            } else if (std::regex_search(first, volumeFormat)){
                 this->helicalVolume = std::stof(contents[1]);
             }
 
@@ -324,7 +324,7 @@ void PointSetModel::setSymmetryParameters(std::string sym) {
 
     symmetry = sym;
     symmetryGroup = symmetry[0];
-    boost::to_upper(symmetryGroup);
+    sastools::to_upper(symmetryGroup);
 
     logger("SYMMETRY GROUP", symmetryGroup);
 
@@ -375,10 +375,10 @@ void PointSetModel::setSymmetryParameters(std::string sym) {
     logger("SYMMETRY INDEX", std::to_string(symmetryIndex));
     logger("TOTAL SUBUNITS", std::to_string(numberOfSubUnits));
 
-    static const boost::regex bad_words("X", boost::regex::icase);
+    static const std::regex bad_words("X", std::regex::icase);
     // octahedral or icosahedral symmetries would be too large for this approach
     // calculations should be made on the fly
-    if ( !(boost::regex_search(symmetry.substr(0,1), bad_words))){
+    if ( !(std::regex_search(symmetry.substr(0,1), bad_words))){
         this->createSubUnitAngles();
     }
 }

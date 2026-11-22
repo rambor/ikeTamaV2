@@ -21,6 +21,8 @@ Run from `build/` (the Example tests write there). Temporary files go to `testin
 * `DataToDensrefine.cpp` — `makeData` rebinning/free set/bad points, `rebinForShannon`, `binIketama` vs
   `PofRData::convertToBin`, P(r) target bins of the Refiner, option checks, eta from electron densities.
 * `MRCWriter.cpp` — MRC2014 header words, data order, origin = NSTART x voxel.
+* `CommandLine.cpp` — `src/CommandLine.h` (replaces boost::program_options): long/short/`=` forms, grouped switches,
+  unique prefixes, defaults and `vm.count`, vector accumulation and positional, and the error cases.
 
 ## Fixtures added
 * `BSA_b_v2_pr.dat`, `BSA_b_v2_sx.dat` — current SCATTER output (dmax 88, qmax 0.354396, 10 bins of pi/qmax).

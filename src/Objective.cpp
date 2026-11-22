@@ -14,12 +14,12 @@
 // limitations under the License.
 //
 //
-#include <boost/regex.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string.hpp>
+#include <filesystem>
+#include <regex>
+#include "sastools/StringTools.h"
 #include "Objective.h"
 
-using namespace boost::filesystem;
+namespace fs = std::filesystem;
 
 Objective::Objective(){
 
@@ -82,8 +82,8 @@ DataBase * Objective::getMainDataset() {
 void Objective::addDataObject(std::string datFile) {
     // load file and create Data object
     // get name of iofqfile, strip away
-    path p = datFile;
-    boost::regex slashes("/|\\\\");
+    fs::path p = datFile;
+    std::regex slashes("/|\\\\");
 
     std::string identifierKey;
     std::vector<std::string> tempLine;
@@ -91,11 +91,11 @@ void Objective::addDataObject(std::string datFile) {
     // getFiletype of datFile
 
     try {
-        if (exists(p)){
+        if (fs::exists(p)){
             //split name if forward or backslash is present
-            if(boost::regex_search(datFile, slashes)){
+            if(std::regex_search(datFile, slashes)){
 
-                boost::split(tempLine, datFile, boost::is_any_of("/|\\\\"), boost::token_compress_on);
+                sastools::split(tempLine, datFile, "/|\\\\");
 
                 //int last = tempLine.size()-1;
                 identifierKey = tempLine[tempLine.size()-1];
@@ -113,7 +113,7 @@ void Objective::addDataObject(std::string datFile) {
             keys.push_back(identifierKey);
         }
 
-    } catch (const filesystem_error& ex) {
+    } catch (const fs::filesystem_error& ex) {
         std::cout << ex.what() << '\n';
     }
 

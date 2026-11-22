@@ -27,9 +27,9 @@
 #include <algorithm>
 #include <sastools/vector3.h>
 #include <sastools/PDBModel.h>
-#include <boost/regex.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
+#include <filesystem>
+#include <regex>
+#include "sastools/StringTools.h"
 #include <iostream>
 #include <cstdio>
 #include <utility>

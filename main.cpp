@@ -15,8 +15,6 @@
 //
 //
 #include <iostream>
-#include <boost/program_options.hpp>
-#include <boost/algorithm/string.hpp>
 #include <sys/stat.h>
 #include <regex>
 #include <cstdio>
@@ -26,9 +24,10 @@
 #include "src/KDE.h"
 #include "src/Objective.h"
 #include "src/DensityMapper.h"
+#include "src/CommandLine.h"
 
 using namespace std::regex_constants;
-namespace po = boost::program_options;
+namespace po = cli;      // command-line options (src/CommandLine.h, same interface as boost::program_options)
 
 namespace {
     const size_t ERROR_IN_COMMAND_LINE = 1;
@@ -700,10 +699,10 @@ exit(0);
         }
 
 
-    } catch (boost::program_options::required_option& e){
+    } catch (po::required_option& e){
         std::cerr << "ERROR: " << e.what() << std::endl << std::endl;
         return ERROR_IN_COMMAND_LINE;
-    } catch (boost::program_options::error& e){
+    } catch (po::error& e){
         std::cerr << "ERROR: " << e.what() << std::endl << std::endl;
         return ERROR_IN_COMMAND_LINE;
     } catch (const std::invalid_argument& e){
