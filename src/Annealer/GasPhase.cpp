@@ -377,6 +377,9 @@ bool Anneal::createInitialModelGasPhase(PointSetModel *pModel, PofRData *pData, 
 // Pseudo-gas model (ikeTama --pgas): a single anneal, no initial CVX search and no refinement stage.
 //   N = pgasFraction x (Porod volume / bead volume) beads start as a gas scattered over the universe.
 //   E = D_KL + mu V_hull / N  +  eps_c(T) x (pgasBalance N - contact pairs)  +  eps_b(T) x (bodies - 1)
+//       + eps_h(T) x N x max(0, V_hull / (pgasHullRatio V_Porod) - 1)^2
+//   The hull restraint holds the envelope to the Porod volume (without it 30S spread to a hull of 2.9 V_Porod with
+//   the same D_KL; the BSA crystal hull is 1.25 V_Porod). eps_h = pgasHullKT x f x kT, ramped like the attraction.
 //   eps_c = pgasContactKT x f x kT and eps_b = pgasBodyKT x f x kT, f = fraction of the cooling done (0 -> 1), and the
 //   temperature falls geometrically by pgasTempRatio: at the start the beads are a free gas on D_KL + hull, and the
 //   attraction (in units of kT) grows as the system cools until it condenses. The attraction counts missing contacts:
@@ -438,9 +441,12 @@ bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::s
 
     const double share = gasHullShare;
     double mu = kl*share/((1.0 - share)*volume/workingLimit);
-    double epsC = 0.0, epsB = 0.0;
+    double epsC = 0.0, epsB = 0.0, epsH = 0.0;
+    const double hullCap = pgasHullRatio*pData->getVolume();
     auto energyOf = [&](double k, double v, long p, unsigned int c){
-        return k + mu*v/(double)workingLimit + epsC*((double)pgasBalance*workingLimit - (double)p) + epsB*(double)(c - 1); };
+        const double x = std::max(0.0, v/hullCap - 1.0);
+        return k + mu*v/(double)workingLimit + epsC*((double)pgasBalance*workingLimit - (double)p) + epsB*(double)(c - 1)
+               + epsH*(double)workingLimit*x*x; };
     double energy = energyOf(kl, volume, pairs, components);
 
     logger("PSEUDO-GAS BEADS", formatNumber(workingLimit) + " (" + formatNumber(pgasFraction, 2) + " x Porod volume)");
@@ -549,13 +555,14 @@ bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::s
     const auto steps = (unsigned long)std::max(20000.0, gasSweeps*nlogn);
     logger("PSEUDO-GAS STEPS", formatNumber((unsigned int)steps) + " (" + formatNumber(gasSweeps, 0) + " x N ln N)");
     printf("  TEMPERATURE %.4E -> %.4E   ATTRACTION 0 -> %.2f kT/contact   BODY PENALTY 0 -> %.1f kT\n", T0, Tend, pgasContactKT, pgasBodyKT);
+    printf("  HULL RESTRAINT above %.2f x Porod volume (%.0f A^3), 0 -> %.2f kT x N x excess^2\n", pgasHullRatio, hullCap, pgasHullKT);
 
     const unsigned long report = std::max(1ul, steps/20), renorm = std::max(1ul, steps/100);
     unsigned long accepted = 0;
     for (unsigned long s = 0; s < steps; s++){
         const double f = (double)s/(double)steps;
         const double T = T0*std::pow(Tend/T0, f);
-        epsC = pgasContactKT*f*T; epsB = pgasBodyKT*f*T;            // attraction in kT grows as T falls
+        epsC = pgasContactKT*f*T; epsB = pgasBodyKT*f*T; epsH = pgasHullKT*f*T;            // attraction in kT grows as T falls
         energy = energyOf(kl, volume, pairs, components);
         const float localShare = (float)(gasLocal + (1.0 - gasLocal)*f);
         if (!propose(localShare)) continue;
@@ -564,8 +571,8 @@ bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::s
         else undo();
         if ((s+1) % renorm == 0) mu = kl*share/((1.0 - share)*volume/workingLimit);
         if ((s+1) % report == 0){
-            printf("  PGAS %3lu%%  T %.3E  ATTR %.2f kT  N %5u  BODIES %5u  CONTACTS/BEAD %5.2f  D_KL %.4E  HULL %9.0f  ACCEPTED %.3f\n",
-                   (s+1)*100/steps, T, pgasContactKT*f, workingLimit, components, 2.0*pairs/workingLimit, kl, volume, (double)accepted/(double)report);
+            printf("  PGAS %3lu%%  T %.3E  ATTR %.2f kT  N %5u  BODIES %5u  CONTACTS/BEAD %5.2f  D_KL %.4E  HULL %9.0f (%.2f Vp)  ACCEPTED %.3f\n",
+                   (s+1)*100/steps, T, pgasContactKT*f, workingLimit, components, 2.0*pairs/workingLimit, kl, volume, volume/pData->getVolume(), (double)accepted/(double)report);
             accepted = 0;
         }
     }
@@ -594,7 +601,7 @@ bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::s
     std::copy(binCount.begin(), binCount.end(), binCountBackUp.begin());
     kl = pData->getScore(binCount); volume = hull->currentVolume();
     pairs = 0; for (unsigned int i = 0; i < workingLimit; i++) pairs += occ.contacts(bead_indices[i]); pairs /= 2;
-    epsC = pgasContactKT*Tend; epsB = pgasBodyKT*Tend;
+    epsC = pgasContactKT*Tend; epsB = pgasBodyKT*Tend; epsH = pgasHullKT*Tend;
     energy = energyOf(kl, volume, pairs, components);
 
     const auto polishSteps = (unsigned long)std::max(20000.0, pgasPolishSweeps*(double)workingLimit*std::log((double)workingLimit));

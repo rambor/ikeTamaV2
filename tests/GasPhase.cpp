@@ -156,6 +156,18 @@ TEST(RegressionPseudoGas, bsaCondensesIntoOneBodyThatFitsTheData){
     EXPECT_LT(r.kl, 3e-6);                      // full-length runs of BSA_b: 5 - 8 x 10^-7
 }
 
+TEST(RegressionPseudoGas, hullIsHeldNearTheRestraintOnThePorodVolume){
+    BSAModel m; m.anneal.setRandomSeed(2);
+    m.anneal.setPseudoGas(5.0f, 0.8f, 1.0f, 20.0f, 1.0e-3f); m.anneal.setPseudoGasPolish(1.0f); m.anneal.setGasAddRemove(0.01f);
+    m.anneal.setPseudoGasHull(1.1f, 5.0f);                 // tighter than the default 1.3 so that it binds on BSA
+    ASSERT_TRUE(m.anneal.createModelPseudoGas(&m.model, &m.data, testfiles::tempPath("pgas_hull")));
+    const unsigned int wl = m.model.getStartingWorkingLimit();
+    std::vector<unsigned int> idx(m.model.getTotalNumberOfBeadsInUniverse()); m.model.copyStartingModelIntoVector(idx);
+    char flags[] = "qhull FA";
+    const float v = m.anneal.calculateCVXHULLVolume(flags, &idx, wl, &m.model);
+    EXPECT_LT(v/m.data.getVolume(), 1.2f);      // without the restraint BSA_b models reach ~1.35 V_Porod
+}
+
 TEST(RegressionPseudoGas, withoutAddRemoveTheBeadCountStaysAtEightyPercentOfPorod){
     const GasResult r = runPseudoGas(3, 0.0f);
     EXPECT_EQ(r.bodies, 1u);

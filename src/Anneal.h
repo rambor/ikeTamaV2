@@ -119,6 +119,8 @@ class Anneal {
     float pgasContactKT = 1.0f;       // contact attraction at the end of the anneal, kT per contact pair (ramped from 0)
     float pgasBodyKT = 20.0f;         // penalty per extra body at the end of the anneal, kT (ramped from 0)
     float pgasTempRatio = 1.0e-3f;    // T_end / T_start (geometric cooling)
+    float pgasHullRatio = 1.3f;       // hull restraint: free up to pgasHullRatio x Porod volume (BSA crystal: 1.25)
+    float pgasHullKT = 5.0f;          // ... then pgasHullKT x N x (V_hull/(ratio V_Porod) - 1)^2 kT at the end of cooling (ramped from 0)
     float pgasPolishSweeps = 2.0f;    // low-temperature anneal (one body enforced) after cooling, x N ln N moves
     float pgasBalance = 4.5f;         // attraction counts missing contacts, eps (balance N - pairs): an added bead lowers the
                                       // energy only with more than 'balance' contacts (0: every contact attracts, N grows)
@@ -250,6 +252,8 @@ public:
     void setGasAddRemove(float share){ gasAddRemove = share; }
     void setPseudoGasBalance(float b){ pgasBalance = b; }
     void setPseudoGasPolish(float sweeps){ pgasPolishSweeps = sweeps; }
+    void setGasHullShare(float share){ gasHullShare = share; }
+    void setPseudoGasHull(float ratio, float kT){ pgasHullRatio = ratio; pgasHullKT = kT; }
     bool createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::string name);
     void setPseudoGas(float sweeps, float fraction, float contactKT, float bodyKT, float tempRatio){
         gasSweeps = sweeps; pgasFraction = fraction; pgasContactKT = contactKT; pgasBodyKT = bodyKT; pgasTempRatio = tempRatio; }

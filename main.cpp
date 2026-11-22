@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
 
     unsigned int totalModels=1, totalPhasesForSeeded=1, neighborContactMin=4;
     float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
-    bool usePGas = false; float pgasFraction = 0.8f, pgasContact = 1.0f, pgasBody = 20.0f, pgasBalance = 4.5f, pgasLowT = 2.0f, pgasAddRemove = 0.01f;   // pseudo-gas model
+    bool usePGas = false; float pgasFraction = 0.8f, pgasContact = 1.0f, pgasBody = 20.0f, pgasBalance = 4.5f, pgasLowT = 2.0f, pgasAddRemove = 0.01f, pgasHullRatio = 1.3f, pgasHullKT = 5.0f;   // pseudo-gas model
     bool useCVX = false; float gasSweeps = 10.0f, gasCondenseSweeps = 10.0f, gasAddRemove = 0.0f; unsigned long rngSeed = 0;   // gas-phase initial model
 
     std::string sym, prefix, maskFile, seedFile, phaseFile, hFile, anchorFile, consFile, fileList, histoFile;
@@ -190,6 +190,8 @@ int main(int argc, char** argv) {
             ("pgasBody", po::value<float>(&pgasBody)->default_value(pgasBody), "pseudo-gas: penalty per extra body at the end of cooling, kT (ramped from 0)")
             ("pgasBalance", po::value<float>(&pgasBalance)->default_value(pgasBalance), "pseudo-gas: an added bead lowers the energy only with more than this many contacts (holds N steady)")
             ("pgasLowT", po::value<float>(&pgasLowT)->default_value(pgasLowT), "pseudo-gas: low-temperature anneal moves = pgasLowT x N ln N")
+            ("pgasHullRatio", po::value<float>(&pgasHullRatio)->default_value(pgasHullRatio), "pseudo-gas: convex hull restrained to at most this multiple of the Porod volume (BSA crystal: 1.25)")
+            ("pgasHullKT", po::value<float>(&pgasHullKT)->default_value(pgasHullKT), "pseudo-gas: hull restraint at the end of cooling, kT x N x (excess fraction)^2 (ramped from 0)")
             ("pgasAddRemove", po::value<float>(&pgasAddRemove)->default_value(pgasAddRemove), "pseudo-gas: share of moves that add or remove a bead")
             ("gasAddRemove", po::value<float>(&gasAddRemove)->default_value(gasAddRemove), "share of gas moves that add or remove a bead (default 0: number of beads fixed by the Porod volume; D_KL alone lets it drift down)")
             ("rngSeed", po::value<unsigned long>(&rngSeed), "random seed (reproducible runs); default: from the clock")
@@ -520,6 +522,7 @@ int main(int argc, char** argv) {
                 mainAnneal.setPseudoGas(gasSweeps, pgasFraction, pgasContact, pgasBody, 1.0e-3f);
                 mainAnneal.setPseudoGasBalance(pgasBalance);
                 mainAnneal.setPseudoGasPolish(pgasLowT);
+                mainAnneal.setPseudoGasHull(pgasHullRatio, pgasHullKT);
             }
             mainAnneal.setGasAddRemove(gasAddRemove);
 
