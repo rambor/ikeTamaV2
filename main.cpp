@@ -1,3 +1,4 @@
+#include "src/ParticleGas.h"
 //
 // Copyright 2020 Robert P. Rambo
 //
@@ -69,6 +70,8 @@ int main(int argc, char** argv) {
 
     unsigned int totalModels=1, totalPhasesForSeeded=1, neighborContactMin=4;
     float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
+    bool useParticleGas = false; unsigned int pgRuns = 1;   // off-lattice particle gas
+    ParticleGasParams pg;
     bool usePGas = false; float pgasFraction = 0.8f, pgasContact = 1.0f, pgasBody = 20.0f, pgasBalance = 4.5f, pgasLowT = 2.0f, pgasAddRemove = 0.01f, pgasHullRatio = 1.3f, pgasHullKT = 5.0f;   // pseudo-gas model
     bool useCVX = false; float gasSweeps = 10.0f, gasCondenseSweeps = 10.0f, gasAddRemove = 0.0f; unsigned long rngSeed = 0;   // gas-phase initial model
 
@@ -184,6 +187,18 @@ int main(int argc, char** argv) {
             ("cvx", po::bool_switch(&useCVX), "use the older CVX-hull initial search instead of the default gas phase (global moves on D_KL + hull volume, then low-temperature condensation)")
             ("gasSweeps", po::value<float>(&gasSweeps)->default_value(gasSweeps), "gas moves = gasSweeps x N ln N (N beads)")
             ("gasCondenseSweeps", po::value<float>(&gasCondenseSweeps)->default_value(gasCondenseSweeps), "condensation moves = gasCondenseSweeps x N ln N")
+            ("particleGas", po::bool_switch(&useParticleGas), "off-lattice particle gas (MD-like condensation) against P(r): writes one model per run, with its parameters and scores in the header")
+            ("pgRuns", po::value<unsigned int>(&pgRuns)->default_value(pgRuns), "particle gas: number of runs (seeds rngSeed, rngSeed+1, ...)")
+            ("pgSweeps", po::value<float>(&pg.sweeps)->default_value(pg.sweeps), "particle gas: cooling moves = pgSweeps x N ln N")
+            ("pgLowT", po::value<float>(&pg.lowTSweeps)->default_value(pg.lowTSweeps), "particle gas: low-temperature moves = pgLowT x N ln N")
+            ("pgFraction", po::value<float>(&pg.fraction)->default_value(pg.fraction), "particle gas: particles = pgFraction x Porod volume / bead volume")
+            ("pgHullRatio", po::value<float>(&pg.hullRatio)->default_value(pg.hullRatio), "particle gas: convex hull restrained to at most this multiple of the Porod volume")
+            ("pgHullKT", po::value<float>(&pg.hullKT)->default_value(pg.hullKT), "particle gas: hull restraint strength (kT at the tracking temperature)")
+            ("pgClusterKT", po::value<float>(&pg.bodyKT)->default_value(pg.bodyKT), "particle gas: penalty per extra cluster (kT at the tracking temperature)")
+            ("pgContactKT", po::value<float>(&pg.contactKT)->default_value(pg.contactKT), "particle gas: attraction per contact pair (kT at the tracking temperature)")
+            ("pgAddRemove", po::value<float>(&pg.addRemove)->default_value(pg.addRemove), "particle gas: share of moves that add or remove a particle")
+            ("pgBalance", po::value<float>(&pg.balance)->default_value(pg.balance), "particle gas: chemical potential in contacts per particle (with pgAddRemove)")
+            ("pgTempRatio", po::value<float>(&pg.tempRatio)->default_value(pg.tempRatio), "particle gas: T_end / T_start")
             ("pgas", po::bool_switch(&usePGas), "pseudo-gas model: one anneal from a gas of beads whose attraction grows as the temperature falls, then a low-temperature anneal as one body; this is the final model (no initial search, no refinement)")
             ("pgasFraction", po::value<float>(&pgasFraction)->default_value(pgasFraction), "pseudo-gas: starting beads as a fraction of the Porod volume")
             ("pgasContact", po::value<float>(&pgasContact)->default_value(pgasContact), "pseudo-gas: attraction at the end of cooling, kT per contact (ramped from 0)")
@@ -220,6 +235,22 @@ int main(int argc, char** argv) {
             std::cout << "**********************************" << std::endl;
             std::cout << " => NO DAT FILE LOADED or DETECTED" << std::endl;
             return ERROR_IN_COMMAND_LINE;
+        }
+
+        if (useParticleGas){
+            std::string prfile = datFiles[0];
+            for (auto & f : datFiles) if (f.find("_pr") != std::string::npos){ prfile = f; break; }
+            const unsigned long base = vm.count("rngSeed") ? rngSeed : (unsigned long)std::chrono::system_clock::now().time_since_epoch().count();
+            for (unsigned int k = 0; k < pgRuns; k++){
+                PofRData data(prfile, false);
+                pg.seed = base + k;
+                ParticleGas gas(&data, pg);
+                ParticleGasResult res = gas.run();
+                const std::string name = prefix + "_pg_" + std::to_string(k + 1) + ".pdb";
+                ParticleGas::writePDB(res, name, "ikeTama --particleGas run " + std::to_string(k + 1) + " of " + std::to_string(pgRuns));
+                SASTOOLS_UTILS_H::logger("WROTE", name);
+            }
+            return SUCCESS;
         }
 
         // print example input files

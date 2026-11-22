@@ -46,10 +46,12 @@ addToIt(RegressionDataInput)
 addToIt(RegressionDensrefine)
 addToIt(CommandLine)
 addToIt(GasPhase)
+addToIt(ParticleGas)
 
 set(TEST_OBJ ${CMAKE_PROJECT_NAME}_test) # picked up in CLION
 list(APPEND CPP_FILES "${CMAKE_SOURCE_DIR}/src/DensityRefiner.cpp")
 list(APPEND CPP_FILES "${CMAKE_SOURCE_DIR}/src/Annealer/GasPhase.cpp")
+list(APPEND CPP_FILES "${CMAKE_SOURCE_DIR}/src/ParticleGas.cpp")
 
 MESSAGE("** TEST FILES => ${CPP_FILES}")
 add_executable(${TEST_OBJ} ${CPP_FILES})

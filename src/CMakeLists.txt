@@ -9,6 +9,7 @@ list(APPEND SOURCE_FILES
         "${CMAKE_CURRENT_LIST_DIR}/Objective.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/DensityMapper.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/DensityRefiner.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/ParticleGas.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/HullVolumeCache.h"
         "${CMAKE_CURRENT_LIST_DIR}/AnnealTrackers.h"
         "${CMAKE_CURRENT_LIST_DIR}/MRCWriter.h"
