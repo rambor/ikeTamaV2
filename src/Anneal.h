@@ -114,6 +114,14 @@ class Anneal {
     float gasLocal = 0.2f;            // share of gas moves placed next to an occupied bead (the rest: anywhere in the hull)
     float gasAddRemove = 0.0f;        // share of gas moves that add or remove a bead (0: N fixed from the Porod volume;
                                       // D_KL alone favours fewer beads and N drifts down, BSA_b 810 -> ~565)
+    // pseudo-gas model (createModelPseudoGas): one anneal, attraction grows as the temperature falls
+    float pgasFraction = 0.8f;        // starting beads = pgasFraction x Porod volume / bead volume (gasAddRemove lets N move in [0.61, 1.05] x)
+    float pgasContactKT = 1.0f;       // contact attraction at the end of the anneal, kT per contact pair (ramped from 0)
+    float pgasBodyKT = 20.0f;         // penalty per extra body at the end of the anneal, kT (ramped from 0)
+    float pgasTempRatio = 1.0e-3f;    // T_end / T_start (geometric cooling)
+    float pgasPolishSweeps = 2.0f;    // low-temperature anneal (one body enforced) after cooling, x N ln N moves
+    float pgasBalance = 4.5f;         // attraction counts missing contacts, eps (balance N - pairs): an added bead lowers the
+                                      // energy only with more than 'balance' contacts (0: every contact attracts, N grows)
     unsigned long rngSeed = 0;
     unsigned int seedForRun(unsigned int offset){
         if (rngSeed != 0) return (unsigned int)(rngSeed + offset);
@@ -240,6 +248,11 @@ public:
     bool createInitialModelGasPhase(PointSetModel *pModel, PofRData *pData, std::string name);
     void setGasPhase(float sweeps, float condenseSweeps){ gasSweeps = sweeps; gasCondenseSweeps = condenseSweeps; }
     void setGasAddRemove(float share){ gasAddRemove = share; }
+    void setPseudoGasBalance(float b){ pgasBalance = b; }
+    void setPseudoGasPolish(float sweeps){ pgasPolishSweeps = sweeps; }
+    bool createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::string name);
+    void setPseudoGas(float sweeps, float fraction, float contactKT, float bodyKT, float tempRatio){
+        gasSweeps = sweeps; pgasFraction = fraction; pgasContactKT = contactKT; pgasBodyKT = bodyKT; pgasTempRatio = tempRatio; }
     std::string refineHomogenousBodyASAHybridEx(PointSetModel *pModel, PofRData *pData, std::string outputname);
 
     bool createInitialModelSymmetry(PointSetModel *pModel, PofRData *pData);

@@ -69,6 +69,7 @@ int main(int argc, char** argv) {
 
     unsigned int totalModels=1, totalPhasesForSeeded=1, neighborContactMin=4;
     float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
+    bool usePGas = false; float pgasFraction = 0.8f, pgasContact = 1.0f, pgasBody = 20.0f, pgasBalance = 4.5f, pgasLowT = 2.0f, pgasAddRemove = 0.01f;   // pseudo-gas model
     bool useCVX = false; float gasSweeps = 10.0f, gasCondenseSweeps = 10.0f, gasAddRemove = 0.0f; unsigned long rngSeed = 0;   // gas-phase initial model
 
     std::string sym, prefix, maskFile, seedFile, phaseFile, hFile, anchorFile, consFile, fileList, histoFile;
@@ -183,6 +184,13 @@ int main(int argc, char** argv) {
             ("cvx", po::bool_switch(&useCVX), "use the older CVX-hull initial search instead of the default gas phase (global moves on D_KL + hull volume, then low-temperature condensation)")
             ("gasSweeps", po::value<float>(&gasSweeps)->default_value(gasSweeps), "gas moves = gasSweeps x N ln N (N beads)")
             ("gasCondenseSweeps", po::value<float>(&gasCondenseSweeps)->default_value(gasCondenseSweeps), "condensation moves = gasCondenseSweeps x N ln N")
+            ("pgas", po::bool_switch(&usePGas), "pseudo-gas model: one anneal from a gas of beads whose attraction grows as the temperature falls, then a low-temperature anneal as one body; this is the final model (no initial search, no refinement)")
+            ("pgasFraction", po::value<float>(&pgasFraction)->default_value(pgasFraction), "pseudo-gas: starting beads as a fraction of the Porod volume")
+            ("pgasContact", po::value<float>(&pgasContact)->default_value(pgasContact), "pseudo-gas: attraction at the end of cooling, kT per contact (ramped from 0)")
+            ("pgasBody", po::value<float>(&pgasBody)->default_value(pgasBody), "pseudo-gas: penalty per extra body at the end of cooling, kT (ramped from 0)")
+            ("pgasBalance", po::value<float>(&pgasBalance)->default_value(pgasBalance), "pseudo-gas: an added bead lowers the energy only with more than this many contacts (holds N steady)")
+            ("pgasLowT", po::value<float>(&pgasLowT)->default_value(pgasLowT), "pseudo-gas: low-temperature anneal moves = pgasLowT x N ln N")
+            ("pgasAddRemove", po::value<float>(&pgasAddRemove)->default_value(pgasAddRemove), "pseudo-gas: share of moves that add or remove a bead")
             ("gasAddRemove", po::value<float>(&gasAddRemove)->default_value(gasAddRemove), "share of gas moves that add or remove a bead (default 0: number of beads fixed by the Porod volume; D_KL alone lets it drift down)")
             ("rngSeed", po::value<unsigned long>(&rngSeed), "random seed (reproducible runs); default: from the clock")
             ("mass", po::value<float>(&massKDa), "molecular mass (kDa): with --cemap also write a mass-constrained map with a hydration shell (refined_density_mass_*)")
@@ -508,6 +516,11 @@ int main(int argc, char** argv) {
             );
             if (rngSeed > 0) mainAnneal.setRandomSeed(rngSeed);
             mainAnneal.setGasPhase(gasSweeps, gasCondenseSweeps);
+            if (usePGas){
+                mainAnneal.setPseudoGas(gasSweeps, pgasFraction, pgasContact, pgasBody, 1.0e-3f);
+                mainAnneal.setPseudoGasBalance(pgasBalance);
+                mainAnneal.setPseudoGasPolish(pgasLowT);
+            }
             mainAnneal.setGasAddRemove(gasAddRemove);
 
 
@@ -555,11 +568,16 @@ int main(int argc, char** argv) {
 
 
                 } else { // DE NOVO
-                    if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
-                                 : mainAnneal.createInitialModelCVXHullDirect(&model, mainDataset, nameTo))) {
-                        return ERROR_UNHANDLED_EXCEPTION;
+                    if (usePGas){
+                        mainAnneal.setGasAddRemove(pgasAddRemove);
+                        if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return ERROR_UNHANDLED_EXCEPTION;
+                    } else {
+                        if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
+                                     : mainAnneal.createInitialModelCVXHullDirect(&model, mainDataset, nameTo))) {
+                            return ERROR_UNHANDLED_EXCEPTION;
+                        }
+                        mainAnneal.refineHomogenousBodyASAHybridDirect(&model, mainDataset, prefix);
                     }
-                    mainAnneal.refineHomogenousBodyASAHybridDirect(&model, mainDataset, prefix);
                 }
 
             } else if (std::regex_match(sym, std::regex("X[0-9]+", ECMAScript | icase))) { // IDENTICAL SUBUNITS
@@ -687,11 +705,16 @@ exit(0);
 
                         if (totalModels == 1){
 
-                            if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
-                                         : mainAnneal.createInitialModelCVXHull(&model, mainDataset, nameTo))){
-                                return ERROR_UNHANDLED_EXCEPTION;
+                            if (usePGas){
+                                mainAnneal.setGasAddRemove(pgasAddRemove);
+                                if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return ERROR_UNHANDLED_EXCEPTION;
+                            } else {
+                                if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
+                                             : mainAnneal.createInitialModelCVXHull(&model, mainDataset, nameTo))){
+                                    return ERROR_UNHANDLED_EXCEPTION;
+                                }
+                                mainAnneal.refineHomogenousBodyASAHybridEx(&model, mainDataset, prefix);
                             }
-                            mainAnneal.refineHomogenousBodyASAHybridEx(&model, mainDataset, prefix);
                         }
                     }
                 }

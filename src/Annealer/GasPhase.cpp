@@ -372,3 +372,270 @@ bool Anneal::createInitialModelGasPhase(PointSetModel *pModel, PofRData *pData, 
     pModel->writeModelToFile(lowestWL, lowest_bead_indices, name, (unsigned int)steps);
     return false;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pseudo-gas model (ikeTama --pgas): a single anneal, no initial CVX search and no refinement stage.
+//   N = pgasFraction x (Porod volume / bead volume) beads start as a gas scattered over the universe.
+//   E = D_KL + mu V_hull / N  +  eps_c(T) x (pgasBalance N - contact pairs)  +  eps_b(T) x (bodies - 1)
+//   eps_c = pgasContactKT x f x kT and eps_b = pgasBodyKT x f x kT, f = fraction of the cooling done (0 -> 1), and the
+//   temperature falls geometrically by pgasTempRatio: at the start the beads are a free gas on D_KL + hull, and the
+//   attraction (in units of kT) grows as the system cools until it condenses. The attraction counts missing contacts:
+//   an added bead lowers the energy only with more than pgasBalance contacts, so N neither inflates (every contact
+//   attracting) nor collapses (D_KL alone). A share gasAddRemove of the moves adds or removes a bead (N within
+//   0.61 to 1.05 x the Porod volume); relocations go next to an occupied bead with a share growing from gasLocal to 1,
+//   the rest to any free point inside the current hull.
+//   Low-temperature anneal: the largest body is kept (small fragments are trapped by their own contacts), and
+//   pgasPolishSweeps x N ln N local moves and add/removes run at T_end with the final attraction; any move that splits
+//   the body is rejected. The lowest-energy state is the model.
+bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::string name) {
+    std::cout << " --------------------------------------------------- " << std::endl;
+    std::cout << "               PSEUDO-GAS MODEL                       " << std::endl;
+    std::uniform_real_distribution<float> distribution(0.0,1.0);
+    contactCutOff = interconnectivityCutOff;
+    maxbin = pModel->populateBins(pData);
+    dmModel = pModel; dmData = pData;
+    unsigned short int * pBin = pModel->getPointerToBins();
+    maxbin += 1;
+    totalBins = pData->getShannonBins();
+    maxbin = (maxbin > totalBins) ? maxbin : totalBins;
+    pData->setScoringFunction(maxbin);
+    std::vector<unsigned int> binCount(maxbin), binCountBackUp(maxbin);
+
+    const unsigned int totalBeadsInSphere = pModel->getTotalNumberOfBeadsInUniverse();
+    const unsigned int noNeighbor = pModel->getNeighborLimit();
+    const unsigned int * nbr = pModel->getDirectPointerToNeighborhood();
+    const unsigned int K = pModel->getSizeOfNeighborhood();
+    std::vector<unsigned int> bead_indices(totalBeadsInSphere);
+    for (unsigned int i = 0; i < totalBeadsInSphere; i++) bead_indices[i] = i;
+    std::mt19937 gen(seedForRun(0));
+
+    const float radius_larger = pModel->getBeadRadius()*std::sqrt(7.0f)/2.0f;
+    const double vBead = 4.0/3.0*M_PI*radius_larger*radius_larger*radius_larger;
+    const auto N = (unsigned int)std::round(pgasFraction*pData->getVolume()/vBead);
+    if (pData->getVolume() <= 0 || N < 4 || N > totalBeadsInSphere){
+        std::ostringstream msg;
+        msg << "\n  ERROR createModelPseudoGas: cannot size the model from the P(r) file " << pData->getFilename()
+            << "\n        VOLUME : " << pData->getVolume() << " A^3 gives " << N << " beads (need 4 to " << totalBeadsInSphere << ").";
+        throw std::invalid_argument(msg.str());
+    }
+    unsigned int workingLimit = N;
+    const auto lowerN = (unsigned int)std::round(0.61*pData->getVolume()/vBead), upperN = (unsigned int)std::round(1.05*pData->getVolume()/vBead);
+    std::shuffle(bead_indices.begin(), bead_indices.end(), gen);
+    std::sort(bead_indices.begin(), bead_indices.begin() + workingLimit);
+
+    char flags[] = "qhull FA";
+    ContactTracker occ(nbr, K, noNeighbor, totalBeadsInSphere);
+    occ.reset(bead_indices.begin(), workingLimit);
+    auto sel = std::make_unique<SortedSelection>(bead_indices, workingLimit, totalBeadsInSphere);
+    auto hull = std::make_unique<HullVolumeCache>(pModel, flags, bead_indices, workingLimit);
+    auto tour = std::make_unique<EulerTour>(bead_indices.begin(), workingLimit, pModel);
+    unsigned int components = tour->getNumberOfComponents();
+
+    calculateModelPrDistribution(&bead_indices, &binCount, workingLimit, totalBeadsInSphere, pModel);
+    std::copy(binCount.begin(), binCount.end(), binCountBackUp.begin());
+    double kl = pData->getScore(binCount), volume = hull->currentVolume();
+    long pairs = 0; for (unsigned int i = 0; i < workingLimit; i++) pairs += occ.contacts(bead_indices[i]); pairs /= 2;
+
+    const double share = gasHullShare;
+    double mu = kl*share/((1.0 - share)*volume/workingLimit);
+    double epsC = 0.0, epsB = 0.0;
+    auto energyOf = [&](double k, double v, long p, unsigned int c){
+        return k + mu*v/(double)workingLimit + epsC*((double)pgasBalance*workingLimit - (double)p) + epsB*(double)(c - 1); };
+    double energy = energyOf(kl, volume, pairs, components);
+
+    logger("PSEUDO-GAS BEADS", formatNumber(workingLimit) + " (" + formatNumber(pgasFraction, 2) + " x Porod volume)");
+    logger("ADD/REMOVE", formatNumber(gasAddRemove, 3) + " of moves, beads " + formatNumber(lowerN) + " to " + formatNumber(upperN));
+    logger("UNIVERSE", formatNumber(totalBeadsInSphere));
+    logger("STARTING D_KL", formatNumber((float)kl, 5));
+    logger("STARTING BODIES", formatNumber(components));
+
+    auto adjacent = [&](unsigned int a, unsigned int b){
+        const unsigned int * p = nbr + (size_t)K*a;
+        for (unsigned int k = 0; k < K; k++){ if (p[k] == noNeighbor) break; if (p[k] == b) return true; }
+        return false;
+    };
+    auto candidate = [&](unsigned int exclude, bool local) -> unsigned int {
+        if (!local){
+            std::uniform_int_distribution<unsigned int> anyPoint(0, totalBeadsInSphere - 1);
+            for (int t = 0; t < 400; t++){
+                const unsigned int x = anyPoint(gen);
+                if (x != exclude && !occ.occupied(x) && hull->contains(x)) return x;
+            }
+        }
+        std::uniform_int_distribution<unsigned int> anyBead(0, workingLimit - 1);
+        for (int t = 0; t < 1000; t++){
+            const unsigned int x = getUseableNeighborWeighted(occ, pModel, bead_indices[anyBead(gen)], gen);
+            if (x != noNeighbor && x != exclude) return x;
+        }
+        return noNeighbor;
+    };
+
+    // kind 0 relocate, 1 add (next to an occupied bead or in the hull, as relocations), 2 remove
+    struct Trial { int kind = 0; unsigned int out = 0, in = 0; double kl = 0, volume = 0; long pairs = 0; unsigned int c = 0; };
+    Trial t;
+    auto pickKind = [&]() -> int {
+        if (gasAddRemove <= 0.0f || distribution(gen) >= gasAddRemove) return 0;
+        if (workingLimit <= lowerN) return 1;
+        if (workingLimit >= upperN) return 2;
+        return distribution(gen) < 0.5 ? 1 : 2;
+    };
+    auto propose = [&](float localShare) -> bool {
+        std::uniform_int_distribution<unsigned int> anyBead(0, workingLimit - 1);
+        t.kind = pickKind();
+        if (t.kind == 1){
+            t.in = candidate(noNeighbor, distribution(gen) < localShare);
+            if (t.in == noNeighbor) return false;
+            t.pairs = pairs + (long)occ.contacts(t.in);
+            sel->add(t.in);
+            addToPr(t.in, bead_indices, workingLimit, pBin, totalBeadsInSphere, binCount);
+            t.kl = pData->getScore(binCount);
+            t.volume = hull->afterAdd(t.in, bead_indices, workingLimit);
+            t.c = tour->addNode(t.in, pModel);
+            return true;
+        }
+        if (t.kind == 2){
+            const unsigned int r = anyBead(gen); t.out = bead_indices[r];
+            t.pairs = pairs - (long)occ.contacts(t.out);
+            removeFromPr(t.out, bead_indices, workingLimit, pBin, totalBeadsInSphere, binCount);
+            sel->removeAt(r);
+            t.kl = pData->getScore(binCount);
+            t.volume = hull->afterRemove(t.out, bead_indices, workingLimit);
+            t.c = tour->removeNode(t.out);
+            return true;
+        }
+        t.out = bead_indices[anyBead(gen)];
+        t.in = candidate(t.out, distribution(gen) < localShare);
+        if (t.in == noNeighbor) return false;
+        t.pairs = pairs - (long)occ.contacts(t.out) + (long)occ.contacts(t.in) - (adjacent(t.in, t.out) ? 1 : 0);
+        const unsigned int position = sel->find(t.out);
+        removeFromPr(t.out, bead_indices, workingLimit, pBin, totalBeadsInSphere, binCount);
+        sel->swapAt(position, t.in);
+        addToPr(t.in, bead_indices, workingLimit, pBin, totalBeadsInSphere, binCount);
+        t.kl = pData->getScore(binCount);
+        t.volume = hull->afterSwap(t.out, t.in, bead_indices, workingLimit);
+        tour->removeNode(t.out);
+        t.c = tour->addNode(t.in, pModel);
+        return true;
+    };
+    auto undo = [&](){
+        std::copy(binCountBackUp.begin(), binCountBackUp.end(), binCount.begin());
+        hull->reject();
+        if (t.kind == 1){ sel->undoAdd(t.in); components = tour->removeNode(t.in); return; }
+        if (t.kind == 2){ sel->undoRemove(); components = tour->addNode(t.out, pModel); return; }
+        sel->undoSwap(t.out, t.in);
+        tour->removeNode(t.in); components = tour->addNode(t.out, pModel);
+    };
+    auto commit = [&](){
+        if (t.kind == 1) occ.add(t.in);
+        else if (t.kind == 2) occ.remove(t.out);
+        else { occ.remove(t.out); occ.add(t.in); }
+        hull->accept();
+        std::copy(binCount.begin(), binCount.end(), binCountBackUp.begin());
+        kl = t.kl; volume = t.volume; pairs = t.pairs; components = t.c;
+    };
+
+    // starting temperature: median uphill change of trial moves of the free gas = acceptance 1/2
+    std::vector<double> uphill;
+    for (int s = 0; s < 400 && uphill.size() < 200; s++){
+        if (!propose(gasLocal)) continue;
+        const double e = energyOf(t.kl, t.volume, t.pairs, t.c);
+        if (e > energy) uphill.push_back(e - energy);
+        undo();
+    }
+    std::sort(uphill.begin(), uphill.end());
+    const double T0 = uphill.empty() ? 1e-3*energy : uphill[uphill.size()/2]/std::log(2.0);
+    const double Tend = T0*pgasTempRatio;
+    const double nlogn = (double)workingLimit*std::log((double)workingLimit);
+    const auto steps = (unsigned long)std::max(20000.0, gasSweeps*nlogn);
+    logger("PSEUDO-GAS STEPS", formatNumber((unsigned int)steps) + " (" + formatNumber(gasSweeps, 0) + " x N ln N)");
+    printf("  TEMPERATURE %.4E -> %.4E   ATTRACTION 0 -> %.2f kT/contact   BODY PENALTY 0 -> %.1f kT\n", T0, Tend, pgasContactKT, pgasBodyKT);
+
+    const unsigned long report = std::max(1ul, steps/20), renorm = std::max(1ul, steps/100);
+    unsigned long accepted = 0;
+    for (unsigned long s = 0; s < steps; s++){
+        const double f = (double)s/(double)steps;
+        const double T = T0*std::pow(Tend/T0, f);
+        epsC = pgasContactKT*f*T; epsB = pgasBodyKT*f*T;            // attraction in kT grows as T falls
+        energy = energyOf(kl, volume, pairs, components);
+        const float localShare = (float)(gasLocal + (1.0 - gasLocal)*f);
+        if (!propose(localShare)) continue;
+        const double e = energyOf(t.kl, t.volume, t.pairs, t.c);
+        if (e <= energy || std::exp((energy - e)/T) > distribution(gen)){ commit(); accepted++; }
+        else undo();
+        if ((s+1) % renorm == 0) mu = kl*share/((1.0 - share)*volume/workingLimit);
+        if ((s+1) % report == 0){
+            printf("  PGAS %3lu%%  T %.3E  ATTR %.2f kT  N %5u  BODIES %5u  CONTACTS/BEAD %5.2f  D_KL %.4E  HULL %9.0f  ACCEPTED %.3f\n",
+                   (s+1)*100/steps, T, pgasContactKT*f, workingLimit, components, 2.0*pairs/workingLimit, kl, volume, (double)accepted/(double)report);
+            accepted = 0;
+        }
+    }
+
+    // ---------------------------------------------- low-temperature anneal at T_end, one body enforced
+    // the largest body is kept (fragments that are left are trapped by their own contacts and cannot merge by single
+    // bead moves), then local relocations and the add/remove moves run at the final temperature and attraction, and any
+    // move that splits the body is rejected. The lowest-energy state is the model.
+    std::vector<unsigned int> body;
+    if (components == 1) body.assign(bead_indices.begin(), bead_indices.begin() + workingLimit);
+    else body = largestBody(bead_indices, workingLimit, pModel, occ);
+    std::sort(body.begin(), body.end());
+    logger("BODIES AFTER COOLING", formatNumber(components) + ((components == 1) ? std::string("") :
+           " (kept the largest, " + formatNumber((unsigned int)body.size()) + " of " + formatNumber(workingLimit) + " beads)"));
+    { std::vector<uint8_t> in(totalBeadsInSphere, 0); for (auto x : body) in[x] = 1;
+      std::copy(body.begin(), body.end(), bead_indices.begin());
+      unsigned int k = (unsigned int)body.size(); for (unsigned int i = 0; i < totalBeadsInSphere; i++) if (!in[i]) bead_indices[k++] = i; }
+    workingLimit = (unsigned int)body.size();
+    occ.reset(bead_indices.begin(), workingLimit);
+    sel = std::make_unique<SortedSelection>(bead_indices, workingLimit, totalBeadsInSphere);
+    hull = std::make_unique<HullVolumeCache>(pModel, flags, bead_indices, workingLimit);
+    tour = std::make_unique<EulerTour>(bead_indices.begin(), workingLimit, pModel);
+    components = tour->getNumberOfComponents();
+    std::fill(binCount.begin(), binCount.end(), 0);
+    calculateModelPrDistribution(&bead_indices, &binCount, workingLimit, totalBeadsInSphere, pModel);
+    std::copy(binCount.begin(), binCount.end(), binCountBackUp.begin());
+    kl = pData->getScore(binCount); volume = hull->currentVolume();
+    pairs = 0; for (unsigned int i = 0; i < workingLimit; i++) pairs += occ.contacts(bead_indices[i]); pairs /= 2;
+    epsC = pgasContactKT*Tend; epsB = pgasBodyKT*Tend;
+    energy = energyOf(kl, volume, pairs, components);
+
+    const auto polishSteps = (unsigned long)std::max(20000.0, pgasPolishSweeps*(double)workingLimit*std::log((double)workingLimit));
+    logger("LOW-TEMPERATURE STEPS", formatNumber((unsigned int)polishSteps) + " (" + formatNumber(pgasPolishSweeps, 1) + " x N ln N)");
+    std::vector<unsigned int> lowest(bead_indices.begin(), bead_indices.begin() + workingLimit);
+    double lowestEnergy = energy; unsigned int lowestWL = workingLimit;
+    const unsigned long reportP = std::max(1ul, polishSteps/5);
+    accepted = 0;
+    for (unsigned long s = 0; s < polishSteps; s++){
+        if (!propose(1.0f)) continue;
+        const double e = energyOf(t.kl, t.volume, t.pairs, t.c);
+        if (t.c == 1 && (e <= energy || std::exp((energy - e)/Tend) > distribution(gen))){ commit(); energy = e; accepted++; }
+        else undo();
+        if (energy < lowestEnergy){
+            lowest.assign(bead_indices.begin(), bead_indices.begin() + workingLimit); lowestWL = workingLimit; lowestEnergy = energy; }
+        if ((s+1) % reportP == 0){
+            printf("  LOW T %3lu%%  N %5u  CONTACTS/BEAD %5.2f  D_KL %.4E  HULL %9.0f  ACCEPTED %.3f\n",
+                   (s+1)*100/polishSteps, workingLimit, 2.0*pairs/workingLimit, kl, volume, (double)accepted/(double)reportP);
+            accepted = 0;
+        }
+    }
+
+    std::vector<unsigned int> lowest_bead_indices(totalBeadsInSphere);
+    { std::vector<uint8_t> in(totalBeadsInSphere, 0); for (unsigned int i = 0; i < lowestWL; i++) in[lowest[i]] = 1;
+      std::copy(lowest.begin(), lowest.begin() + lowestWL, lowest_bead_indices.begin());
+      unsigned int k = lowestWL; for (unsigned int i = 0; i < totalBeadsInSphere; i++) if (!in[i]) lowest_bead_indices[k++] = i; }
+    std::set<unsigned int> centeringhullpts, lowestSet(lowest_bead_indices.begin(), lowest_bead_indices.begin() + lowestWL);
+    getHullPoints(centeringhullpts, lowestSet, pModel);
+    { unsigned int wlc = lowestWL; pModel->centerLatticeModel(&wlc, lowest_bead_indices, centeringhullpts); lowestWL = wlc; }
+    EulerTour finalTour(lowest_bead_indices.begin(), lowestWL, pModel);
+    highTempStartForCooling = (float)Tend;
+    pModel->setStartingSet(lowest_bead_indices);
+    pModel->setStartingWorkingLimit(lowestWL);
+    pModel->setBeadAverageAndStdev(lowestWL, lowestWL*0.2f);
+
+    std::vector<unsigned int> bc(maxbin);
+    calculateModelPrDistribution(&lowest_bead_indices, &bc, lowestWL, totalBeadsInSphere, pModel);
+    logger("MODEL BEADS", formatNumber(lowestWL));
+    logger("MODEL BODIES", formatNumber(finalTour.getNumberOfComponents()));
+    printf("  MODEL D_KL %.4E\n", pData->getScore(bc));
+    if (finalTour.getNumberOfComponents() != 1) name += "_failed";
+    pModel->writeModelToFile(lowestWL, lowest_bead_indices, name, (unsigned int)steps);
+    return finalTour.getNumberOfComponents() == 1;
+}

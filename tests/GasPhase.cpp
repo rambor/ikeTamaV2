@@ -121,3 +121,50 @@ TEST(GasPhaseUnit, gridNeighbourListsEqualAllPairs){
     m.model.populateNeighborsFromGrid(direct, true);
     EXPECT_EQ(current(), bruteForce(direct)) << "direct-mode test (d <= cut-off, with tolerance)";
 }
+
+// ------------------------------------------------------------------------ pseudo-gas model (ikeTama --pgas)
+namespace {
+GasResult runPseudoGas(unsigned long seed, float addRemove){
+    BSAModel m; m.anneal.setRandomSeed(seed);
+    m.anneal.setPseudoGas(5.0f, 0.8f, 1.0f, 20.0f, 1.0e-3f);   // short: a few seconds
+    m.anneal.setPseudoGasPolish(1.0f);
+    m.anneal.setGasAddRemove(addRemove);
+    GasResult r; r.ok = m.anneal.createModelPseudoGas(&m.model, &m.data, testfiles::tempPath("pgas_test"));
+    r.beads = m.model.getStartingWorkingLimit();
+    std::vector<unsigned int> idx(m.model.getTotalNumberOfBeadsInUniverse()); m.model.copyStartingModelIntoVector(idx);
+    std::sort(idx.begin(), idx.begin() + r.beads);
+    r.set.assign(idx.begin(), idx.begin() + r.beads);
+    EulerTour tour(idx.begin(), r.beads, &m.model); r.bodies = tour.getNumberOfComponents();
+    std::vector<unsigned int> bins(m.anneal.getMaxBin());
+    m.anneal.calculateModelPrDistribution(&idx, &bins, r.beads, m.model.getTotalNumberOfBeadsInUniverse(), &m.model);
+    r.kl = m.data.getScore(bins);
+    return r;
+}
+double porodBeads(double fraction){
+    PofRData data(tests::fixture_files("BSA_b_v2_pr.dat"), false, false);
+    const double rl = data.getBinWidth()*std::sqrt(3.0)/6.0*std::sqrt(7.0)/2.0;
+    return fraction*data.getVolume()/(4.0/3.0*M_PI*rl*rl*rl);
+}
+}
+
+TEST(RegressionPseudoGas, bsaCondensesIntoOneBodyThatFitsTheData){
+    const GasResult r = runPseudoGas(1, 0.01f);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.bodies, 1u);
+    EXPECT_GE(r.beads, (unsigned int)std::floor(porodBeads(0.61)));    // add/remove keeps N within 0.61 - 1.05 x Porod
+    EXPECT_LE(r.beads, (unsigned int)std::ceil(porodBeads(1.05)));
+    EXPECT_LT(r.kl, 3e-6);                      // full-length runs of BSA_b: 5 - 8 x 10^-7
+}
+
+TEST(RegressionPseudoGas, withoutAddRemoveTheBeadCountStaysAtEightyPercentOfPorod){
+    const GasResult r = runPseudoGas(3, 0.0f);
+    EXPECT_EQ(r.bodies, 1u);
+    // all beads end in one body (BSA condenses completely), so none are dropped
+    EXPECT_EQ(r.beads, (unsigned int)std::round(porodBeads(0.8)));
+}
+
+TEST(RegressionPseudoGas, sameSeedSameModel){
+    const GasResult a = runPseudoGas(7, 0.01f), b = runPseudoGas(7, 0.01f);
+    EXPECT_EQ(a.set, b.set);
+    EXPECT_DOUBLE_EQ(a.kl, b.kl);
+}
