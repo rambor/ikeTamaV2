@@ -16,6 +16,7 @@
 //
 
 #include <support.hpp>
+#include "TestFiles.h"
 #include "gtest/gtest.h"
 #include "../src/PointSetModel.cpp"
 
@@ -113,13 +114,11 @@ static unsigned short expectedMaxBin(PointSetModel &m, PofRData &pr){
 
 TEST_F(ModelTest, checkConvertToBin){
 
-    PofRData ribo( tests::fixture_files("30S_0p22_pr.dat"), false);
+    PofRData ribo( tests::fixture_files(testfiles::ribosome30SPr()), false);
     float bead_radius =  (float)(ribo.getBinWidth()/2.0f);
     PointSetModel model(ribo.getDmax()*1.2, bead_radius);
     // pModel->populateBins(pData)
     unsigned short int maxbin = model.populateBins(&ribo);
-    // largest bin based on data and size of universe (radius 0.6124 x search space + 2 beads: 29 for 30S;
-    // the old value 22 predates that universe size)
+    // largest bin based on data and size of universe (radius 0.6124 x search space + 2 beads)
     ASSERT_EQ(maxbin, expectedMaxBin(model, ribo));
-    EXPECT_EQ(maxbin, 29);
 }

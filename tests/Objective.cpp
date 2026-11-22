@@ -16,17 +16,19 @@
 //
 
 #include <support.hpp>
+#include "TestFiles.h"
 #include "gtest/gtest.h"
 #include "../src/Objective.cpp"
 
 TEST(ObjectiveTests, addDatasetTest){
     Objective obj;
-    obj.addDataObject(tests::fixture_files("30S_0p22_pr.dat"));
+    obj.addDataObject(tests::fixture_files(testfiles::ribosome30SPr()));
     auto pData = obj.getMainDataset();
 
     ASSERT_TRUE(pData->getIsPr());
     PofRData * pD = dynamic_cast<PofRData*>(obj.getMainDataset());
-    ASSERT_NEAR(pD->getRave(), 85.892, 0.001);
+    // REAL <r> of the header (94.405 A for 30S_A6_refined_pr.dat)
+    ASSERT_NEAR(pD->getRave(), testfiles::headerValue(tests::fixture_files(testfiles::ribosome30SPr()), "REAL <r>"), 0.001);
 }
 
 TEST(ObjectiveTests, objectiveVectorTest){

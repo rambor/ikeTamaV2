@@ -22,6 +22,9 @@
 #include <cmath>
 #include <fstream>
 #include <numeric>
+#include <algorithm>
+#include <filesystem>
+#include <cctype>
 
 using namespace testfiles;
 
@@ -47,7 +50,7 @@ bool saysBinHeightIsMean(const std::string &path){
 }
 }
 
-class RegressionPofRFixtures : public ::testing::TestWithParam<const char *> {};
+class RegressionPofRFixtures : public ::testing::TestWithParam<std::string> {};
 
 TEST_P(RegressionPofRFixtures, headerCurveAndBinsAgree){
     const std::string path = tests::fixture_files(GetParam());
@@ -80,5 +83,26 @@ TEST_P(RegressionPofRFixtures, pofrDataReproducesTheFile){
     for (size_t i=0; i<h.size(); i++) EXPECT_EQ(pr.convertToBin((float)((i+0.5)*pr.getBinWidth())), (int)i);
 }
 
-INSTANTIATE_TEST_SUITE_P(SCATTER, RegressionPofRFixtures,
-                         ::testing::Values("BSA_b_v2_pr.dat", "BSA_b_v1_pr.dat", "30S_0p22_pr.dat"));
+// every SCATTER P(r) file in tests/fixtures (*_pr.dat with BIN lines and a BIN WIDTH (delta r) header): a new SCATTER
+// file dropped into fixtures is checked without editing this list
+static std::vector<std::string> scatterPrFixtures(){
+    std::vector<std::string> names;
+    const std::filesystem::path dir = std::filesystem::path(tests::fixture_files("BSA_b_v2_pr.dat")).parent_path();
+    for (auto &e : std::filesystem::directory_iterator(dir)){
+        const std::string n = e.path().filename().string();
+        if (n.size() < 7 || n.compare(n.size()-7, 7, "_pr.dat") != 0) continue;
+        if (binHeights(e.path().string()).size() >= 4 && std::isfinite(headerValue(e.path().string(), "BIN WIDTH (delta r)"))) names.push_back(n);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+static std::string fixtureName(const ::testing::TestParamInfo<std::string> &info){
+    std::string n = info.param; for (auto &c : n) if (!std::isalnum((unsigned char)c)) c = '_'; return n;
+}
+INSTANTIATE_TEST_SUITE_P(SCATTER, RegressionPofRFixtures, ::testing::ValuesIn(scatterPrFixtures()), fixtureName);
+
+TEST(RegressionPofRFixtureList, coversTheBSAFiles){
+    const auto names = scatterPrFixtures();
+    EXPECT_NE(std::find(names.begin(), names.end(), "BSA_b_v2_pr.dat"), names.end());
+    EXPECT_GE(names.size(), 2u);
+}

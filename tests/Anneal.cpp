@@ -15,6 +15,7 @@
 //
 //
 #include <support.hpp>
+#include "TestFiles.h"
 #include "gtest/gtest.h"
 #include "../src/Anneal.cpp"
 #include "../src/Component.cpp"
@@ -25,7 +26,7 @@ class AnnealerTest : public ::testing::Test {
 public:
     PofRData ribo30S;
     // setup
-    AnnealerTest() : ::testing::Test(), ribo30S( PofRData( tests::fixture_files("30S_0p22_pr.dat"), false)) {
+    AnnealerTest() : ::testing::Test(), ribo30S( PofRData( tests::fixture_files(testfiles::ribosome30SPr()), false)) {
 
     }
 };
@@ -38,11 +39,10 @@ TEST_F(AnnealerTest, basicPrLoadTest){
     Anneal anneal(0.001, 0.44, 1234, text, 0.01, 0.01, 0.02, 0.03, 0.02, 45, 0.12, interconnectivityCutOff);
     anneal.fillPrBinsAndAssignTotalBin(&basic, &ribo30S);
 
-    // maxBin = largest bin of the universe + 1, at least the Shannon bins of the data (30 for 30S with the
-    // current universe, radius 0.6124 x search space + 2 beads; the old value 23 predates it)
+    // maxBin = largest bin of the universe + 1, at least the Shannon bins of the data
+    // (universe radius 0.6124 x search space + 2 beads)
     const unsigned int universeBins = basic.populateBins(&ribo30S) + 1u;
     ASSERT_EQ(anneal.getMaxBin(), std::max(universeBins, ribo30S.getShannonBins()));
-    EXPECT_EQ(anneal.getMaxBin(), 30u);
 }
 
 TEST_F(AnnealerTest, getUseableNeighborFromSetTest){

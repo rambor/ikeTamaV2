@@ -104,24 +104,19 @@ TEST(PofRLegacy, bsaV1FloorBinsAtPiOverQmax){
     EXPECT_NEAR(pr.getBinWidth(), M_PI/pr.getQmax(), 1e-3);
 }
 
-TEST(PofRLegacy, ribosome30SUsesTheBinWidthInTheHeader){
-    // old SCATTER: 19 bins of dmax/19 = 12.7895 A (pi/qmax would be 14.28 A and put every distance in the wrong bin)
-    const std::string path = tests::fixture_files("30S_0p22_pr.dat"); PofRData pr = load(path);
-    EXPECT_NEAR(pr.getDmax(), 243, 1e-4);
-    EXPECT_NEAR(pr.getQmax(), 0.22, 1e-6);
+TEST(PofRLegacy, binWidthComesFromTheHeader){
+    // older SCATTER binned with dmax/n (30S: 19 bins of 243/19 = 12.79 A where pi/qmax = 14.28 A): the BIN lines are
+    // read with the width in the header, so every distance falls in the bin SCATTER used
+    PrSpec s; s.dmax = 243; s.qmax = 0.22; s.headerWidth = 243.0/19; s.rg = 66.43; s.rave = 85.892;
+    for (int i=0; i<19; i++) s.heights.push_back(1.0 + std::sin(M_PI*(i+0.5)/19));
+    for (int i=0; i<=60; i++) s.curve.push_back({4.05*i, std::sin(M_PI*i/60.0)});
+    PofRData pr = load(writePr("legacy_dmax_over_n_pr.dat", s));
     EXPECT_EQ(pr.getShannonBins(), 19u);
     EXPECT_NEAR(pr.getBinWidth(), 12.7895, 1e-3);
+    EXPECT_NEAR(pr.getHeaderBinWidth(), 12.7895, 1e-3);
     EXPECT_NEAR(pr.getNSDmax(), 243, 0.01);
-    EXPECT_NEAR(pr.getRave(), 85.892, 0.001);
     EXPECT_NEAR(sumProb(pr), 1.0, 1e-5);
-}
-
-TEST(PofRLegacy, ribosome30SLowerCaseLabels){
-    // 30S_case_pr.dat: "REAL rg", "bin_2" ... ; same numbers as 30S_0p22_pr.dat where the bins are present
-    PofRData a = load(tests::fixture_files("30S_0p22_pr.dat")), b = load(tests::fixture_files("30S_case_pr.dat"));
-    EXPECT_EQ(a.getDmax(), b.getDmax()); EXPECT_EQ(a.getQmax(), b.getQmax());
-    EXPECT_NEAR(b.getRg(), 66.43, 1e-3);
-    EXPECT_EQ(a.getBinWidth(), b.getBinWidth());
+    EXPECT_EQ(pr.convertToBin(12.0f), 0); EXPECT_EQ(pr.convertToBin(13.5f), 1);   // with pi/qmax 13.5 A would be bin 0
 }
 
 // ---------------------------------------------------------------- label matching

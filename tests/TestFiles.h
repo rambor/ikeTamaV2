@@ -19,6 +19,7 @@
 #define IKETAMA_TESTFILES_H
 
 #include "gtest/gtest.h"
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -28,6 +29,10 @@
 #include <vector>
 
 namespace testfiles {
+
+// the 30S ribosome P(r) used by the model/annealer/objective tests (tests/fixtures); change here when the file is
+// replaced by one processed with a newer SCATTER
+inline const char *ribosome30SPr(){ return "30S_A6_refined_pr.dat"; }
 
 inline std::string tempPath(const std::string &name){
     std::string d = testing::TempDir(); if (!d.empty() && d.back() != '/') d += '/';
@@ -80,7 +85,7 @@ inline std::string writePr(const std::string &name, const PrSpec &s){
     for (auto &p : s.curve){ snprintf(b, sizeof b, "%.4E\t%.5E\t 0.00 \n", p.first, p.second); o << b; }
     std::string text = o.str();
     if (s.lowercase){
-        // labels in lower case (as 30S_case_pr.dat): DMAX, QMAX, Rg, BIN_
+        // labels in lower case: DMAX, QMAX, Rg, BIN_
         auto lower = [&](const std::string &from, const std::string &to){ size_t p = 0; while ((p = text.find(from, p)) != std::string::npos){ text.replace(p, from.size(), to); p += to.size(); } };
         lower(" DMAX :", " dmax :"); lower(" QMAX :", " qmax :"); lower("REAL Rg :", "REAL rg :"); lower("BIN_", "bin_");
     }
@@ -135,12 +140,14 @@ inline IqSpec sphereIq(int n = 400, double qmin = 0.01, double qmax = 0.3544, do
     return s;
 }
 
-// value after "LABEL :" in a SCATTER header (first number), NAN if absent
+// value after "LABEL :" in a SCATTER header (first number), NAN if absent; labels match in any case (as PofRData)
 inline double headerValue(const std::string &path, const std::string &label){
+    auto upper = [](std::string t){ for (auto &ch : t) ch = (char)std::toupper((unsigned char)ch); return t; };
+    const std::string want = upper(label);
     std::ifstream f(path); std::string l;
     while (std::getline(f, l)){
         const size_t c = l.find(':'); if (c == std::string::npos) continue;
-        if (l.substr(0, c).find(label) == std::string::npos) continue;
+        if (upper(l.substr(0, c)).find(want) == std::string::npos) continue;
         std::istringstream ss(l.substr(c+1)); double v; if (ss >> v) return v;
     }
     return NAN;
