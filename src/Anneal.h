@@ -253,6 +253,23 @@ public:
     void setPseudoGasBalance(float b){ pgasBalance = b; }
     void setPseudoGasPolish(float sweeps){ pgasPolishSweeps = sweeps; }
     void setGasHullShare(float share){ gasHullShare = share; }
+    float getPgasFraction() const { return pgasFraction; }
+    float getGasSweeps() const { return gasSweeps; }
+    unsigned long getRngSeed() const { return rngSeed; }
+    // staged gas modelling: stage 1 estimates the bead count, stage 2 refines at it
+    bool pgasWriteFiles = true;           // createModelPseudoGas writes its model (off during the N scan)
+    float scanGasFraction(PointSetModel *pModel, PofRData *pData, unsigned int seeds, float sweeps,
+                          std::vector<std::pair<float,double>> & curve, std::string & report);
+    bool refineGasModel(PointSetModel *pModel, PofRData *pData, std::string name, const std::string & headerExtra);
+    float refineSweeps = 20.0f;           // refinement moves = refineSweeps x N ln N
+    float refineShare = 0.3f;             // contact potential: share of a typical move's energy change (vs D_KL)
+    int refinePotential = 0;              // 0 refine contactCost (minimum at 4 contacts), 1 flat from 4 to 9
+    float refineBand = 0.1f;              // bead count kept within (1 +- band) x the target
+    float refinePull = 5.0f;              // restoring term at the band edge, in typical D_KL changes per move
+    float refineAddRemove = 0.1f;         // share of refinement moves that add or remove a bead
+    float refineAccept = 0.3f;            // starting temperature: median uphill move accepted at this rate
+    float refineTempDrop = 1.0e-2f;       // refinement temperature falls by this factor
+    std::string lastStagedFile; double lastStagedKL = 0;
     void setPseudoGasHull(float ratio, float kT){ pgasHullRatio = ratio; pgasHullKT = kT; }
     bool createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::string name);
     void setPseudoGas(float sweeps, float fraction, float contactKT, float bodyKT, float tempRatio){

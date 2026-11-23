@@ -75,6 +75,11 @@ public:
 
     void clear(){ std::fill(occ.begin(), occ.end(), 0); std::fill(cnt.begin(), cnt.end(), 0); hist.fill(0); n = 0; }
 
+    // flat-bottomed variant of the contact potential: no cost from 4 to 9 contacts, (4.5 - c)^2 below, (c - 9)^2 above
+    void useFlatPotential(){
+        for (unsigned int c = 0; c < 13; c++){ const double d = (c < 4) ? 4.5 - c : (c > 9) ? (double)c - 9.0 : 0.0; cost[c] = d*d; }
+    }
+
     template<class It> void reset(It begin, unsigned int workingLimit){
         clear();
         for (unsigned int b = 0; b < workingLimit; b++) add(*(begin + b));

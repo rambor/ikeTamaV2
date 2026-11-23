@@ -72,6 +72,8 @@ int main(int argc, char** argv) {
     float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
     bool useParticleGas = false; unsigned int pgRuns = 1;   // off-lattice particle gas
     ParticleGasParams pg;
+    bool useStaged = false; unsigned int stagedRuns = 1, scanSeeds = 2; float stagedFraction = 0.0f, scanSweeps = 5.0f;   // staged gas modelling
+    float stRefineSweeps = 20.0f, stShare = 0.3f, stBand = 0.1f, stAddRemove = 0.1f; int stPotential = 0;
     bool usePGas = false; float pgasFraction = 0.8f, pgasContact = 1.0f, pgasBody = 20.0f, pgasBalance = 4.5f, pgasLowT = 2.0f, pgasAddRemove = 0.01f, pgasHullRatio = 1.3f, pgasHullKT = 5.0f;   // pseudo-gas model
     bool useCVX = false; float gasSweeps = 10.0f, gasCondenseSweeps = 10.0f, gasAddRemove = 0.0f; unsigned long rngSeed = 0;   // gas-phase initial model
 
@@ -199,6 +201,16 @@ int main(int argc, char** argv) {
             ("pgAddRemove", po::value<float>(&pg.addRemove)->default_value(pg.addRemove), "particle gas: share of moves that add or remove a particle")
             ("pgBalance", po::value<float>(&pg.balance)->default_value(pg.balance), "particle gas: chemical potential in contacts per particle (with pgAddRemove)")
             ("pgTempRatio", po::value<float>(&pg.tempRatio)->default_value(pg.tempRatio), "particle gas: T_end / T_start")
+            ("staged", po::bool_switch(&useStaged), "staged gas modelling: stage 1 scans the bead count against the fit and picks the sparsest on the plateau (at least 0.6 x Porod); stage 2 builds a gas model at that count and refines it at low temperature (contact potential, hull restraint, one body, bead count held in a band). Writes one refined model per run")
+            ("stagedRuns", po::value<unsigned int>(&stagedRuns)->default_value(stagedRuns), "staged: independent runs (merge them for the consensus)")
+            ("stagedFraction", po::value<float>(&stagedFraction)->default_value(stagedFraction), "staged: bead count as a fraction of the Porod count; 0 = estimate it with the scan")
+            ("scanSeeds", po::value<unsigned int>(&scanSeeds)->default_value(scanSeeds), "staged: gas models per fraction in the scan")
+            ("scanSweeps", po::value<float>(&scanSweeps)->default_value(scanSweeps), "staged: moves per scan model = scanSweeps x N ln N")
+            ("refineSweeps", po::value<float>(&stRefineSweeps)->default_value(stRefineSweeps), "staged: refinement moves = refineSweeps x N ln N")
+            ("refineShare", po::value<float>(&stShare)->default_value(stShare), "staged: contact potential's share of a typical move's energy change")
+            ("refinePotential", po::value<int>(&stPotential)->default_value(stPotential), "staged: contact potential, 0 refine contactCost (minimum at 4), 1 flat from 4 to 9")
+            ("refineBand", po::value<float>(&stBand)->default_value(stBand), "staged: bead count kept within (1 +- band) x the chosen count")
+            ("refineAddRemove", po::value<float>(&stAddRemove)->default_value(stAddRemove), "staged: share of refinement moves that add or remove a bead")
             ("pgas", po::bool_switch(&usePGas), "pseudo-gas model: one anneal from a gas of beads whose attraction grows as the temperature falls, then a low-temperature anneal as one body; this is the final model (no initial search, no refinement)")
             ("pgasFraction", po::value<float>(&pgasFraction)->default_value(pgasFraction), "pseudo-gas: starting beads as a fraction of the Porod volume")
             ("pgasContact", po::value<float>(&pgasContact)->default_value(pgasContact), "pseudo-gas: attraction at the end of cooling, kT per contact (ramped from 0)")
@@ -549,6 +561,28 @@ int main(int argc, char** argv) {
             );
             if (rngSeed > 0) mainAnneal.setRandomSeed(rngSeed);
             mainAnneal.setGasPhase(gasSweeps, gasCondenseSweeps);
+            mainAnneal.refineSweeps = stRefineSweeps; mainAnneal.refineShare = stShare; mainAnneal.refinePotential = stPotential;
+            mainAnneal.refineBand = stBand; mainAnneal.refineAddRemove = stAddRemove;
+            // staged gas modelling: N scan (unless the fraction is given), then gas model + refinement per run
+            auto runStaged = [&](PointSetModel & mdl) -> int {
+                mainAnneal.setPseudoGasBalance(pgasBalance); mainAnneal.setPseudoGasPolish(pgasLowT);
+                mainAnneal.setPseudoGasHull(pgasHullRatio, pgasHullKT); mainAnneal.setGasAddRemove(0.0f);
+                float frac = stagedFraction; std::string report;
+                if (frac <= 0.0f){
+                    std::vector<std::pair<float,double>> curve;
+                    mainAnneal.setPseudoGas(gasSweeps, 1.0f, pgasContact, pgasBody, 1.0e-3f);
+                    frac = mainAnneal.scanGasFraction(&mdl, mainDataset, scanSeeds, scanSweeps, curve, report);
+                    std::ofstream scan(prefix + "_nscan.txt"); scan << report << "\n";
+                } else report = "BEAD COUNT: " + std::to_string(frac) + " x Porod count (set by --stagedFraction, no scan)";
+                const unsigned long base = vm.count("rngSeed") ? rngSeed : (unsigned long)std::chrono::system_clock::now().time_since_epoch().count();
+                for (unsigned int k = 0; k < stagedRuns; k++){
+                    mainAnneal.setRandomSeed(base + 104729*(k+1));
+                    mainAnneal.setPseudoGas(gasSweeps, frac, pgasContact, pgasBody, 1.0e-3f);
+                    if (!mainAnneal.createModelPseudoGas(&mdl, mainDataset, prefix + "_staged_gas_" + std::to_string(k+1))) continue;
+                    mainAnneal.refineGasModel(&mdl, mainDataset, prefix + "_staged_" + std::to_string(k+1), report);
+                }
+                return SUCCESS;
+            };
             if (usePGas){
                 mainAnneal.setPseudoGas(gasSweeps, pgasFraction, pgasContact, pgasBody, 1.0e-3f);
                 mainAnneal.setPseudoGasBalance(pgasBalance);
@@ -602,6 +636,7 @@ int main(int argc, char** argv) {
 
 
                 } else { // DE NOVO
+                    if (useStaged) return runStaged(model);
                     if (usePGas){
                         mainAnneal.setGasAddRemove(pgasAddRemove);
                         if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return ERROR_UNHANDLED_EXCEPTION;
@@ -739,6 +774,7 @@ exit(0);
 
                         if (totalModels == 1){
 
+                            if (useStaged) return runStaged(model);
                             if (usePGas){
                                 mainAnneal.setGasAddRemove(pgasAddRemove);
                                 if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return ERROR_UNHANDLED_EXCEPTION;

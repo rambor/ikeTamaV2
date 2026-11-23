@@ -643,6 +643,6 @@ bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::s
     logger("MODEL BODIES", formatNumber(finalTour.getNumberOfComponents()));
     printf("  MODEL D_KL %.4E\n", pData->getScore(bc));
     if (finalTour.getNumberOfComponents() != 1) name += "_failed";
-    pModel->writeModelToFile(lowestWL, lowest_bead_indices, name, (unsigned int)steps);
+    if (pgasWriteFiles) pModel->writeModelToFile(lowestWL, lowest_bead_indices, name, (unsigned int)steps);
     return finalTour.getNumberOfComponents() == 1;
 }
