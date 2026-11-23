@@ -269,6 +269,9 @@ public:
     float refineAddRemove = 0.1f;         // share of refinement moves that add or remove a bead
     float refineAccept = 0.3f;            // starting temperature: median uphill move accepted at this rate
     float refineTempDrop = 1.0e-2f;       // refinement temperature falls by this factor
+    float refineHullRatio = 1.3f;         // refinement hull restraint: free up to this x Porod volume ...
+    float refineHullWeight = 0.0f;        // ... then weight x dKL x ((V/(ratio Vp) - 1)/0.05)^2; 0 (default) = no hull term: the
+                                          // contact potential keeps the fringe away, and a cap would impose a convex envelope (30S)
     std::string lastStagedFile; double lastStagedKL = 0;
     void setPseudoGasHull(float ratio, float kT){ pgasHullRatio = ratio; pgasHullKT = kT; }
     bool createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::string name);

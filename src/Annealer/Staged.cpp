@@ -24,7 +24,8 @@
 //
 // Stage 2, refineGasModel: low-temperature anneal of a gas model (createModelPseudoGas at the chosen fraction):
 //   E = D_KL + wC x <contact potential> + pull x u^2 + hull penalty,  one body enforced (moves that split it rejected)
-//   u = (N - N*)/(band N*), N kept within (1 +- band) N*; hull penalty 10 dKL ((V/(1.3 Vp) - 1)/0.05)^2 above the cap.
+//   u = (N - N*)/(band N*), N kept within (1 +- band) N*; hull penalty refineHullWeight dKL ((V/(refineHullRatio Vp) - 1)/0.05)^2
+//   above the cap (refineHullWeight = 0: none; the contact potential then alone keeps the body free of fringe).
 // Every weight is in units of dKL, the mean |change in D_KL| per proposed move (measured during the first half of the
 // run, then frozen): wC = share/(1 - share) dKL / mean |change in contact energy|, pull = refinePull x dKL. The
 // temperature starts where the median uphill move is accepted at refineAccept and falls by refineTempDrop. The
@@ -119,13 +120,13 @@ bool Anneal::refineGasModel(PointSetModel *pModel, PofRData *pData, std::string 
     binCountBackUp = binCount;
     double kl = pData->getScore(binCount), volume = hull.currentVolume(), ec = occ.energy();
     const double startKL = kl, startEc = ec; const unsigned int startN = workingLimit;
-    const double hullCap = 1.3*pData->getVolume();
+    const double hullCap = refineHullRatio*pData->getVolume();
 
     double dKL = 0, wC = 0, sumDKL = 0, sumDE = 0; unsigned long nD = 0;
     auto energyOf = [&](double k, double e, double v, unsigned int n){
         const double u = ((double)n - (double)target)/(refineBand*target);
         const double x = std::max(0.0, v/hullCap - 1.0)/0.05;
-        return k + wC*e + refinePull*dKL*u*u + 10.0*dKL*x*x;
+        return k + wC*e + refinePull*dKL*u*u + refineHullWeight*dKL*x*x;
     };
 
     struct Trial { int kind = 0; unsigned int out = 0, in = 0; double kl = 0, volume = 0, ec = 0; unsigned int c = 0; };
@@ -264,7 +265,7 @@ bool Anneal::refineGasModel(PointSetModel *pModel, PofRData *pData, std::string 
     rem("BEAD BAND", fmt("+- %.3f", refineBand) + fmt(" of the target, pull %.2f dKL at the edge", refinePull));
     rem("ADD/REMOVE", fmt("%.3f of moves", refineAddRemove));
     rem("TEMPERATURE", fmt("%.4E", T0) + fmt(" -> %.4E", T1));
-    rem("HULL RESTRAINT", "above 1.30 x Porod volume");
+    rem("HULL RESTRAINT", refineHullWeight > 0 ? fmt("above %.2f x Porod volume", refineHullRatio) + fmt(", weight %.1f", refineHullWeight) : std::string("off"));
     hdr << "REMARK 265\n";
     rem("BEADS (GAS MODEL -> REFINED)", std::to_string(startN) + " -> " + std::to_string(wl));
     rem("D_KL (GAS MODEL -> REFINED)", fmt("%.4E", startKL) + fmt(" -> %.4E", finalKL));
