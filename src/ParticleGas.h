@@ -51,6 +51,25 @@ struct ParticleGasParams {
     float globalShare = 0.3f;     // share of relocations anywhere in the sphere at the start (falls to 0)
     unsigned long seed = 1;
     bool verbose = true;
+    // refinement after condensation: low-temperature anneal of the one body on D_KL + contact potential + hull restraint,
+    // with add/remove so that poorly connected particles are pruned (refineSweeps = 0: off)
+    float refineSweeps = 0.0f;    // refinement moves = refineSweeps x N ln N
+    float refineShare = 0.1f;     // contact potential weight: this share of the energy against D_KL (renormalised in the first half)
+    float refineAddRemove = 0.2f; // share of refinement moves that add or remove a particle
+    int potential = 0;            // contact potential: 0 as in refine (contactCost, minimum at 4 contacts), 1 flat from 4 to 9
+    float refineTempDrop = 1.0e-2f;  // refinement temperature falls by this factor
+    float refineAccept = 0.3f;    // starting temperature: uphill moves accepted at this rate (median)
+    unsigned int snapshots = 0;   // record this many evenly spaced snapshots of the run (0: none), for animations
+};
+
+struct ParticleGasSnapshot {
+    int stage = 0;                // 0 cooling, 1 low-temperature anneal
+    unsigned long move = 0;
+    double temperature = 0, kl = 0, step = 0, hullOverPorod = 0, contactsPerParticle = 0, outsideMain = 0;
+    bool tracking = false;
+    unsigned int clusters = 0;
+    std::vector<std::array<float,3>> positions;
+    std::vector<unsigned int> histogram;
 };
 
 struct ParticleGasResult {
@@ -66,7 +85,11 @@ struct ParticleGasResult {
     unsigned int bins = 0, finalN = 0;
     unsigned long coolingMoves = 0, lowTMoves = 0;
     // self-check at the end of the low-temperature anneal: incremental P(r) histogram and contact count vs a full recount
-    long histogramMismatch = 0, contactMismatch = 0;
+    long histogramMismatch = 0, contactMismatch = 0, countMismatch = 0;
+    unsigned int refineStartN = 0;                 // particles when the refinement started
+    double refineStartKL = 0, contactEnergy = 0, contactWeight = 0;
+    std::vector<unsigned int> contactHistogram;    // particles with 0, 1, 2, ... contacts in the model
+    std::vector<ParticleGasSnapshot> snapshots;
 };
 
 class ParticleGas {
@@ -105,6 +128,10 @@ private:
     // neighbours of the moved particle stay connected without it (locally first, then by a full search) and how many
     // clusters its new position touches
     bool tracking = false;
+    bool refining = false;
+    std::vector<int> cnt;          // contacts of each particle (refinement only)
+    double costSum = 0;            // sum of the contact potential over particles
+    double contactPotential(int c) const;
     unsigned int clusters = 0;
     int nextLabel = 0;
     std::vector<int> label;

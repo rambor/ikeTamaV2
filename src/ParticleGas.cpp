@@ -100,6 +100,7 @@ void ParticleGas::removeParticle(unsigned int i){
         x[i] = x[last]; y[i] = y[last]; z[i] = z[last];
         if (!label.empty()) label[i] = label[last];
         if (!isVertex.empty()) isVertex[i] = isVertex[last];
+        if (!cnt.empty()) cnt[i] = cnt[last];
         cellInsert(i);
     }
     n--;
@@ -118,6 +119,17 @@ void ParticleGas::recomputeHistogram(){
 }
 
 double ParticleGas::score(std::vector<unsigned int> & h){ return pData->getScore(h); }
+
+// the refine contact potential (contactCost in AnnealTrackers.h) and the flat-bottomed variant
+double ParticleGas::contactPotential(int c) const {
+    double diff = 0.0;
+    if (p.potential == 1){
+        if (c < 4) diff = 4.5 - c; else if (c > 9) diff = c - 9.0;
+        return diff*diff;
+    }
+    if (c > 3) diff = c - 3.0; else diff = 4.5 - c;
+    return diff*diff;
+}
 
 double ParticleGas::computeHull(const std::vector<std::array<float,3>> & pts, std::vector<uint8_t> * vflags, std::vector<std::array<double,4>> * pl){
     const size_t m = pts.size();
@@ -263,6 +275,7 @@ ParticleGasResult ParticleGas::run(){
     cellOf.assign(nMax + 1, 0); slotOf.assign(nMax + 1, 0);
     label.assign(nMax + 1, -1); mark.assign(nMax + 1, 0); piece.assign(nMax + 1, 0); tracking = false;
     isVertex.assign(nMax + 1, 0); planes.clear(); hullVolume = 0;
+    refining = false; cnt.clear(); costSum = 0.0;
     const double hullCap = p.hullRatio*pData->getVolume();
     auto snapshot = [&](){ scratch.resize(n); for (unsigned int q = 0; q < n; q++) scratch[q] = {x[q], y[q], z[q]}; };
     auto refreshHull = [&](){ snapshot(); hullVolume = computeHull(scratch, &isVertex, &planes); };
@@ -279,14 +292,15 @@ ParticleGasResult ParticleGas::run(){
     if (p.verbose) printf("  PARTICLE GAS  N %u  sigma %.2f A  contact < %.2f A  sphere radius %.1f A  bins %u  start D_KL %.4E\n",
                           N0, sigma, rc, R, maxbin, kl);
 
-    double eps = 0.0, epsB = 0.0, epsH = 0.0, Ttrack = 0.0;
+    double eps = 0.0, epsB = 0.0, epsH = 0.0, Ttrack = 0.0, wC = 0.0;
     float step = sigma;                                   // displacement step, adapted to ~40% acceptance
     unsigned long tried = 0, took = 0;
     std::vector<unsigned int> nbOld;
 
     // kind: 0 move, 1 add, 2 remove. Returns the change in E at the current eps (uses trial), or a huge value if invalid.
     struct Move { int kind; unsigned int i; float a, b, c; int dContacts; double kl; int clusters; bool topo; double hull; bool hullChanged;
-                  bool splits; int joins; int joinLabel; };
+                  bool splits; int joins; int joinLabel;
+                  std::vector<unsigned int> A, B; double dCost; };
     std::vector<unsigned int> members; std::vector<uint8_t> inC;
     // hull volume after a trial move (only when tracking); qhull runs only if the move can change the hull
     auto trialHull = [&](Move & m){
@@ -360,7 +374,8 @@ ParticleGasResult ParticleGas::run(){
     auto propose = [&](double globalShare, bool keepContact, Move & m) -> bool {
         if (tracking && clusters > 1 && uni(gen) < p.clusterMoves) return proposeCluster(m);
         const double r = uni(gen);
-        if (r < p.addRemove){
+        m.A.clear(); m.B.clear(); m.dCost = 0.0;
+        if (r < (refining ? p.refineAddRemove : p.addRemove)){
             const bool add = (n <= nMin) ? true : (n >= nMax) ? false : (uni(gen) < 0.5);
             if (add){
                 m.kind = 1;
@@ -374,7 +389,7 @@ ParticleGasResult ParticleGas::run(){
                     m.a = x[j] + u/len*d; m.b = y[j] + v/len*d; m.c = z[j] + w/len*d;
                 }
                 if (m.a*m.a + m.b*m.b + m.c*m.c > R*R || overlaps(m.a, m.b, m.c, nMax)) return false;
-                const unsigned int c = contactsAt(m.a, m.b, m.c, nMax);
+                const unsigned int c = contactsAt(m.a, m.b, m.c, nMax, &m.B);
                 if (keepContact && c == 0) return false;
                 m.dContacts = (int)c;
                 trial = hist;
@@ -388,6 +403,7 @@ ParticleGasResult ParticleGas::run(){
                 nbOld.clear();
                 const unsigned int c = contactsAt(x[m.i], y[m.i], z[m.i], m.i, &nbOld);
                 if (keepContact) for (unsigned int j : nbOld) if (contactsOf(j) <= 1) return false;
+                m.A = nbOld;
                 m.dContacts = -(int)c;
                 trial = hist;
                 for (unsigned int j = 0; j < n; j++){
@@ -404,7 +420,8 @@ ParticleGasResult ParticleGas::run(){
             if (m.a*m.a + m.b*m.b + m.c*m.c > R*R || overlaps(m.a, m.b, m.c, m.i)) return false;
             nbOld.clear();
             const unsigned int cOld = contactsAt(x[m.i], y[m.i], z[m.i], m.i, &nbOld);
-            const unsigned int cNew = contactsAt(m.a, m.b, m.c, m.i);
+            const unsigned int cNew = contactsAt(m.a, m.b, m.c, m.i, &m.B);
+            m.A = nbOld;
             if (keepContact){
                 if (cNew == 0) return false;
                 for (unsigned int j : nbOld){
@@ -422,6 +439,23 @@ ParticleGasResult ParticleGas::run(){
                 trial[binOf(std::sqrt(dx*dx + dy*dy + dz*dz))]++;
             }
         }
+        if (refining){
+            // change in the summed contact potential: old neighbours lose the particle, new ones gain it
+            std::sort(m.A.begin(), m.A.end()); std::sort(m.B.begin(), m.B.end());
+            double d = 0.0;
+            if (m.kind == 0){
+                for (unsigned int j : m.A) if (!std::binary_search(m.B.begin(), m.B.end(), j)) d += contactPotential(cnt[j]-1) - contactPotential(cnt[j]);
+                for (unsigned int j : m.B) if (!std::binary_search(m.A.begin(), m.A.end(), j)) d += contactPotential(cnt[j]+1) - contactPotential(cnt[j]);
+                d += contactPotential((int)m.B.size()) - contactPotential(cnt[m.i]);
+            } else if (m.kind == 1){
+                for (unsigned int j : m.B) d += contactPotential(cnt[j]+1) - contactPotential(cnt[j]);
+                d += contactPotential((int)m.B.size());
+            } else {
+                for (unsigned int j : m.A) d += contactPotential(cnt[j]-1) - contactPotential(cnt[j]);
+                d -= contactPotential(cnt[m.i]);
+            }
+            m.dCost = d;
+        }
         m.kl = score(trial);
         if (tracking){ m.clusters = trialClusters(m.kind, m.i, m.a, m.b, m.c, m.topo); m.splits = lastSplit; m.joins = lastJoins; m.joinLabel = lastJoinLabel; }
         trialHull(m);
@@ -431,9 +465,19 @@ ParticleGasResult ParticleGas::run(){
         const int dn = (m.kind == 1) ? 1 : (m.kind == 2) ? -1 : 0;
         const double db = tracking ? epsB*((double)m.clusters - (double)clusters)
                                      + hullEnergy(m.hull, n + dn) - hullEnergy(hullVolume, n) : 0.0;
-        return (m.kl - kl) + eps*((double)p.balance*dn - (double)m.dContacts) + db;
+        const double dc = refining ? wC*((costSum + m.dCost)/(double)(n + dn) - costSum/(double)n) : 0.0;
+        return (m.kl - kl) + eps*((double)p.balance*dn - (double)m.dContacts) + db + dc;
     };
     auto commit = [&](const Move & m){
+        if (refining){
+            if (m.kind == 0){
+                for (unsigned int j : m.A) if (!std::binary_search(m.B.begin(), m.B.end(), j)) cnt[j]--;
+                for (unsigned int j : m.B) if (!std::binary_search(m.A.begin(), m.A.end(), j)) cnt[j]++;
+                cnt[m.i] = (int)m.B.size();
+            } else if (m.kind == 1){ for (unsigned int j : m.B) cnt[j]++; cnt[n] = (int)m.B.size(); }
+            else if (m.kind == 2){ for (unsigned int j : m.A) cnt[j]--; }
+            costSum += m.dCost;
+        }
         if (m.kind == 3){
             for (unsigned int q : members){ cellErase(q); x[q] += m.a; y[q] += m.b; z[q] += m.c; cellInsert(q); }
         }
@@ -481,6 +525,24 @@ ParticleGasResult ParticleGas::run(){
                           steps, T0, Tend, p.contactKT, p.addRemove, p.balance);
 
     const unsigned long report = std::max(1ul, steps/10);
+    std::vector<ParticleGasSnapshot> snaps;
+    const double lowEstimate = std::max(20000.0, p.lowTSweeps*nlogn);
+    const unsigned long snapEvery = p.snapshots ? std::max(1ul, (unsigned long)((steps + lowEstimate)/p.snapshots)) : 0;
+    auto recordFrame = [&](int stage, unsigned long move, double T){
+        ParticleGasSnapshot sn; sn.stage = stage; sn.move = move; sn.temperature = T; sn.kl = kl; sn.step = step;
+        sn.tracking = tracking; sn.contactsPerParticle = 2.0*pairs/std::max(1u, n);
+        sn.hullOverPorod = tracking ? hullVolume/pData->getVolume() : 0.0;
+        const std::vector<unsigned int> big = largestCluster();
+        sn.outsideMain = 1.0 - (double)big.size()/std::max(1u, n);
+        { std::vector<int> seen(n, 0); std::vector<unsigned int> nb, st; unsigned int c = 0;
+          for (unsigned int s0 = 0; s0 < n; s0++){ if (seen[s0]) continue; c++; st.assign(1, s0); seen[s0] = 1;
+            while (!st.empty()){ unsigned int q = st.back(); st.pop_back(); nb.clear(); contactsAt(x[q], y[q], z[q], q, &nb);
+              for (unsigned int t : nb) if (!seen[t]){ seen[t] = 1; st.push_back(t); } } }
+          sn.clusters = c; }
+        for (unsigned int q = 0; q < n; q++) sn.positions.push_back({x[q], y[q], z[q]});
+        sn.histogram = hist;
+        snaps.push_back(std::move(sn));
+    };
     unsigned long acc = 0, prop = 0;
     for (unsigned long s = 0; s < steps; s++){
         const double f = (double)s/(double)steps;
@@ -497,6 +559,7 @@ ParticleGasResult ParticleGas::run(){
             if (d <= 0 || std::exp(-d/T) > uni(gen)){ commit(m); accepted = true; acc++; }
         }
         adaptStep(m, accepted && ok);
+        if (snapEvery && s % snapEvery == 0) recordFrame(0, s, T);
         if (p.verbose && (s+1) % report == 0){
             printf("  GAS %3lu%%  T %.3E  N %5u  clusters %5d  contacts/particle %5.2f  D_KL %.4E  hull %.2f Vp  step %.2f A  accepted %.3f\n",
                    (s+1)*100/steps, T, n, tracking ? (int)clusters : -1, 2.0*pairs/n, kl, hullVolume/pData->getVolume(), step, prop ? (double)acc/prop : 0.0);
@@ -523,6 +586,7 @@ ParticleGasResult ParticleGas::run(){
             if (d <= 0 || std::exp(-d/Tend) > uni(gen)){ commit(m); energy += d; accepted = true; acc++; }
         }
         adaptStep(m, accepted && ok);
+        if (snapEvery && s % snapEvery == 0) recordFrame(1, steps + s, Tend);
         if (energy < lowest){
             lowest = energy; best.clear();
             for (unsigned int q = 0; q < n; q++) best.push_back({x[q], y[q], z[q]});
@@ -534,13 +598,89 @@ ParticleGasResult ParticleGas::run(){
         }
     }
 
+    // ------------------------------------------------------------------------------------------------ refinement
+    unsigned int refineStartN = 0; double refineStartKL = 0;
+    if (p.refineSweeps > 0){
+        for (auto & c : cells) c.clear();
+        n = 0;
+        for (auto & q : best) addParticle(q[0], q[1], q[2]);
+        recomputeHistogram(); kl = score(hist);
+        tracking = true; relabel();
+        if (clusters > 1){
+            std::vector<unsigned int> keep = largestCluster(); std::vector<std::array<float,3>> kept;
+            for (unsigned int q : keep) kept.push_back({x[q], y[q], z[q]});
+            for (auto & c : cells) c.clear();
+            n = 0; for (auto & q : kept) addParticle(q[0], q[1], q[2]);
+            recomputeHistogram(); kl = score(hist); relabel();
+        }
+        refreshHull();
+        cnt.assign(nMax + 1, 0); costSum = 0.0;
+        for (unsigned int q = 0; q < n; q++){ cnt[q] = (int)contactsOf(q); costSum += contactPotential(cnt[q]); }
+        refining = true;
+        refineStartN = n; refineStartKL = kl;
+        // contact weight from the typical size of a move's changes (as refineHomogenousBodyASAHybridEx does later in its
+        // run): wC = share/(1 - share) x mean |change in D_KL| / mean |change in mean contact potential| over proposals,
+        // so the share sets the potential's influence on each move, not its share of the energy's value
+        double sumDKL = 0.0, sumDC = 0.0; unsigned long nD = 0;
+        auto sample = [&](const Move & mv){
+            const int dn = (mv.kind == 1) ? 1 : (mv.kind == 2) ? -1 : 0;
+            sumDKL += std::fabs(mv.kl - kl);
+            sumDC += std::fabs((costSum + mv.dCost)/(double)(n + dn) - costSum/(double)n); nD++;
+        };
+        auto renormalise = [&](){
+            if (nD > 50 && sumDC > 0) wC = p.refineShare/(1.0 - p.refineShare)*sumDKL/sumDC;
+            sumDKL = sumDC = 0.0; nD = 0;
+        };
+        for (int s = 0; s < 3000; s++) if (propose(0.0, true, m) && m.clusters == 1) sample(m);
+        renormalise();
+        // starting temperature: median uphill change of refinement moves, accepted at refineAccept
+        std::vector<double> up;
+        for (int s = 0; s < 4000 && up.size() < 300; s++){
+            if (!propose(0.0, true, m) || m.clusters != 1) continue;
+            const double d = deltaE(m); if (d > 0) up.push_back(d);
+        }
+        std::sort(up.begin(), up.end());
+        const double Tr0 = up.empty() ? Tend : up[up.size()/2]/std::log(1.0/p.refineAccept), Tr1 = Tr0*p.refineTempDrop;
+        const auto rsteps = (unsigned long)std::max(20000.0, p.refineSweeps*(double)n*std::log((double)n));
+        if (p.verbose) printf("  REFINE  %lu moves  N %u  T %.3E -> %.3E  contact potential %s, share %.2f  add/remove %.2f  start D_KL %.4E  <cost> %.3f\n",
+                              rsteps, n, Tr0, Tr1, p.potential ? "flat 4-9" : "refine (min at 4)", p.refineShare, p.refineAddRemove, kl, costSum/n);
+        const unsigned long rep = std::max(1ul, rsteps/10), every = std::max(1ul, rsteps/50);
+        const unsigned long rsnap = p.snapshots ? std::max(1ul, rsteps/(p.snapshots/2 + 1)) : 0;
+        acc = prop = 0;
+        for (unsigned long s = 0; s < rsteps; s++){
+            const double T = Tr0*std::pow(Tr1/Tr0, (double)s/(double)rsteps);
+            const bool ok = propose(0.0, true, m) && m.clusters == 1;
+            bool accepted = false;
+            if (ok){
+                prop++;
+                sample(m);
+                const double d = deltaE(m);
+                if (d <= 0 || std::exp(-d/T) > uni(gen)){ commit(m); accepted = true; acc++; }
+            }
+            adaptStep(m, accepted && ok);
+            if (s < rsteps/2 && (s+1) % every == 0) renormalise();
+            if (rsnap && s % rsnap == 0) recordFrame(2, steps + lowSteps + s, T);
+            if (p.verbose && (s+1) % rep == 0){
+                printf("  REFINE %3lu%%  T %.3E  N %5u  <cost> %.3f  contacts/particle %5.2f  D_KL %.4E  hull %.2f Vp  accepted %.3f\n",
+                       (s+1)*100/rsteps, T, n, costSum/n, 2.0*pairs/n, kl, hullVolume/pData->getVolume(), prop ? (double)acc/prop : 0.0);
+                acc = prop = 0;
+            }
+        }
+        best.clear(); for (unsigned int q = 0; q < n; q++) best.push_back({x[q], y[q], z[q]});
+    }
+
     // self-check: incremental histogram and contacts against a full recount of the current state
-    long histMismatch = 0, contactMismatch = 0;
+    long histMismatch = 0, contactMismatch = 0, countMismatchAll = 0;
     {
         const std::vector<unsigned int> incremental = hist; const long incPairs = pairs;
         recomputeHistogram();
         for (size_t b = 0; b < hist.size(); b++) histMismatch += std::labs((long)hist[b] - (long)incremental[b]);
         contactMismatch = std::labs(pairs - incPairs);
+        if (refining){
+            double cs = 0.0;
+            for (unsigned int q = 0; q < n; q++){ const int c = (int)contactsOf(q); histMismatch += 0; if (c != cnt[q]) countMismatchAll++; cs += contactPotential(c); }
+            if (std::fabs(cs - costSum) > 1e-6*std::max(1.0, cs)) countMismatchAll++;
+        }
         if (p.verbose && (histMismatch || contactMismatch)) printf("  WARNING incremental P(r) differs from a recount by %ld, contacts by %ld\n", histMismatch, contactMismatch);
     }
 
@@ -573,7 +713,15 @@ ParticleGasResult ParticleGas::run(){
     res.dataFile = pData->getFilename();
     res.dataRg = pData->getRg(); res.dmax = pData->getDmax(); res.porodVolume = pData->getVolume();
     res.binWidth = binWidth; res.contactDistance = rc; res.T0 = T0; res.Tend = Tend; res.bins = maxbin;
-    res.histogramMismatch = histMismatch; res.contactMismatch = contactMismatch;
+    res.snapshots = std::move(snaps);
+    res.histogramMismatch = histMismatch; res.contactMismatch = contactMismatch; res.countMismatch = countMismatchAll;
+    res.refineStartN = refineStartN; res.refineStartKL = refineStartKL; res.contactWeight = wC;
+    {   // contact numbers and mean contact potential of the model
+        res.contactHistogram.assign(1, 0); double cs = 0.0;
+        for (unsigned int q = 0; q < n; q++){ const unsigned int c = contactsOf(q); if (c >= res.contactHistogram.size()) res.contactHistogram.resize(c + 1, 0);
+            res.contactHistogram[c]++; cs += contactPotential((int)c); }
+        res.contactEnergy = cs/std::max(1u, n);
+    }
     res.finalN = (unsigned int)model.size(); res.coolingMoves = steps; res.lowTMoves = lowSteps;
     res.contactsPerParticle = 2.0*pairs/std::max(1u, n);
     res.hullOverPorod = computeHull(model, nullptr, nullptr)/pData->getVolume();
@@ -619,12 +767,26 @@ void ParticleGas::writePDB(const ParticleGasResult & r, const std::string & file
     rem("HULL RESTRAINT", num(q.hullRatio, "above %.3f x Porod volume") + num(q.hullKT, ", %.2f kT x N x excess^2"));
     rem("GLOBAL MOVES AT START", num(q.globalShare, "%.3f of moves"));
     rem("ADD/REMOVE", num(q.addRemove, "%.4f of moves") + num(q.balance, " (balance %.2f contacts)"));
+    if (q.refineSweeps > 0){
+        rem("REFINEMENT MOVES", num(q.refineSweeps, "%.1f x N ln N"));
+        rem("REFINE CONTACT POTENTIAL", q.potential ? std::string("flat from 4 to 9 contacts") : std::string("refine contactCost (minimum at 4)"));
+        rem("REFINE CONTACT SHARE", num(q.refineShare, "%.3f of the energy against D_KL") + num(r.contactWeight, " (final weight %.4E)"));
+        rem("REFINE ADD/REMOVE", num(q.refineAddRemove, "%.3f of moves"));
+        rem("REFINE TEMPERATURE", num(q.refineAccept, "start at %.2f uphill acceptance") + num(q.refineTempDrop, ", falls x %.1E"));
+    } else rem("REFINEMENT", "off");
     out << "REMARK 265\nREMARK 265  SCORES\n";
     rem("D_KL", num(r.kl, "%.6E"));
     rem("PARTICLES IN MODEL", std::to_string(r.finalN));
     rem("CLUSTERS BEFORE TRIMMING", std::to_string(r.clusters));
     rem("MODEL Rg", num(r.rg, "%.3f (Angstroms)"));
     rem("CONTACTS PER PARTICLE", num(r.contactsPerParticle, "%.3f"));
+    if (q.refineSweeps > 0){
+        rem("PARTICLES BEFORE REFINEMENT", std::to_string(r.refineStartN));
+        rem("D_KL BEFORE REFINEMENT", num(r.refineStartKL, "%.6E"));
+    }
+    rem("MEAN CONTACT POTENTIAL", num(r.contactEnergy, "%.4f"));
+    { std::string h; for (size_t c = 0; c < r.contactHistogram.size(); c++) h += (c ? " " : "") + std::to_string(r.contactHistogram[c]);
+      rem("PARTICLES WITH 0,1,2.. CONTACTS", h); }
     rem("HULL / POROD VOLUME", num(r.hullOverPorod, "%.4f"));
     rem("RUN TIME", num(r.seconds, "%.1f (seconds)"));
     out << "REMARK 265\n";
