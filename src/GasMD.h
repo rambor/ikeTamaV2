@@ -113,6 +113,10 @@ struct GasMDParams {
     unsigned int searchEvery = 20;
     float searchAccept = 0.44f;
     float searchHold = 0.7f;
+    // relocation in the refinement: every searchEvery steps, relocateShare x N Metropolis moves of random atoms to free
+    // sites next to surface atoms, at the current MD temperature (no adaptive temperature; 0: off)
+    float relocateShare = 0.0f;
+    bool relocateLoose = false;   // pick the atoms to move from the quarter with the fewest contacts (default: any atom)
     // start from these positions (centred) instead of a gas: no cooling, the run is the refinement and the quench
     std::vector<std::array<float,3>> start;
     unsigned long quenchSteps = 1000;  // final energy minimisation: damped dynamics at T = 0
@@ -138,7 +142,8 @@ struct GasMDResult {
     double score = 0;             // ikeTama's P(r) score (hard bins) of the model
     double smoothScore = 0;       // the smoothed score of the final state
     unsigned int startN = 0, finalN = 0, clusters = 0, added = 0, removed = 0, faded = 0, fadeRejected = 0;
-    unsigned long searchTried = 0, searchAccepted = 0;
+    unsigned long searchTried = 0, searchAccepted = 0, relocTried = 0, relocAccepted = 0;
+    double relocDownhill = 0;                   // total energy gained by accepted relocations
     double searchTemperature = 0;               // search temperature at the end of its adaptive stage
     double hullOverPorod = 0, releasedAt = -1;   // hull of the model / Porod volume; cooling fraction at the hull release (-1: never)
     double contactsPerAtom = 0, rg = 0, seconds = 0, d0 = 0, s = 0, wallRadius = 0;
@@ -197,6 +202,7 @@ private:
     double floorNow = 0;                             // score floor in use
     unsigned int lastClusters = 0;
     double coordNow = 0;                             // coordination potential weight in use
+    double relocPair = 0, relocCoord = 0, relocData = 0; long relocN = 0;   // energy changes of proposed relocations/search moves
     unsigned long exTried[2] = {0,0}, exNoCandidate[2] = {0,0}, exClash = 0, exBand[2] = {0,0};   // add/remove statistics
     double exSumDE[2] = {0,0};
     double gravityNow = 0;                           // the 1/r attraction constant now (0 in tests)
@@ -207,7 +213,8 @@ private:
     double pairEnergyOf(const double * y, int skip) const;   // pair energy of a point with all atoms (brute force)
     void binShare(double d, double w, std::vector<double> & h) const;   // add a distance (weight w) to a smoothed histogram
     unsigned int exchangeMoves(double T, std::vector<double> & h, unsigned int & added, unsigned int & removed);
-    unsigned int searchMoves(double Ts, std::vector<double> & h, unsigned int & tried, std::vector<double> * uphill = nullptr);
+    unsigned int searchMoves(double Ts, std::vector<double> & h, unsigned int & tried, std::vector<double> * uphill = nullptr,
+                             bool anyAtom = false, float share = -1.0f);
 public:
     double hullVolume(std::vector<double> * grad);            // convex hull volume (and its gradient, added) of the atoms
     double hullEnergy(std::vector<double> * forces, double weight);   // hull restraint energy (and forces, added)

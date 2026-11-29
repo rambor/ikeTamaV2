@@ -548,55 +548,74 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
 
 // adaptive-SA relocation: move a loosely bound atom to a free site next to a surface atom, Metropolis at Ts on the total
 // potential energy (pair + coordination + data); h is the smoothed histogram of the current atoms (kept up to date)
-unsigned int GasMD::searchMoves(double Ts, std::vector<double> & h, unsigned int & tried, std::vector<double> * uphill){
+unsigned int GasMD::searchMoves(double Ts, std::vector<double> & h, unsigned int & tried, std::vector<double> * uphill, bool anyAtom, float share){
     std::vector<int> label; std::vector<unsigned int> cont;
     clusterLabels(label, cont);
     std::uniform_real_distribution<double> uni(0.0, 1.0);
     std::normal_distribution<double> gauss(0.0, 1.0);
-    const unsigned int moves = std::max(1u, (unsigned int)std::lround(p.searchShare*n));
+    const unsigned int moves = std::max(1u, (unsigned int)std::lround((share >= 0 ? share : p.searchShare)*n));
     const double lambdaN = (double)p.dataWeight*nRef;
     // candidates to move: the quarter of atoms with the fewest contacts
     std::vector<std::pair<double,unsigned int>> order;
     for (unsigned int i = 0; i < n; i++) order.push_back({cont[i] + 0.5*uni(gen), i});
     std::sort(order.begin(), order.end());
-    const size_t pool = std::max<size_t>(1, n/4);
+    const size_t pool = anyAtom ? (size_t)n : std::max<size_t>(1, n/4);
     double S = scoreOf(h);
-    double E = pairEnergy(nullptr) + coordEnergy(nullptr);
+    double Epair = pairEnergy(nullptr), Ecoord = coordEnergy(nullptr), E = Epair + Ecoord;
+    double dbgPair = 0, dbgCoord = 0, dbgData = 0; long dbgN = 0;
     unsigned int accepted = 0;
     std::vector<double> trial;
     for (unsigned int m = 0; m < moves; m++){
         const unsigned int i = order[(size_t)(uni(gen)*pool) % pool].second;
-        const unsigned int a = (unsigned int)(uni(gen)*n) % n;
-        if (a == i || cont[a] > 9) continue;
-        double u[3], len;
-        do { for (double & q : u) q = gauss(gen); len = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]); } while (len < 1e-9);
-        double y[3]; for (int k = 0; k < 3; k++) y[k] = x[3*a+k] + d0*u[k]/len;
-        if (std::sqrt(y[0]*y[0] + y[1]*y[1] + y[2]*y[2]) > wallR) continue;
-        bool clash = false; const double min2 = 0.81*(double)d0*d0;
-        for (unsigned int j = 0; j < n && !clash; j++){
-            if (j == i) continue;
-            const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
-            clash = dx*dx + dy*dy + dz*dz < min2;
+        // destination: 12 free sites next to random surface atoms; the one with the lowest energy change is proposed
+        const double min2 = 0.81*(double)d0*d0;
+        double old[3]; for (int k = 0; k < 3; k++) old[k] = x[3*i+k];
+        bool found = false;
+        double bestDE = 1e300, bestP = 0, bestC = 0, bestS = 0, bestY[3] = {0,0,0}, bestDD = 0;
+        std::vector<double> bestTrial;
+        for (int c = 0; c < 12; c++){
+            const unsigned int a = (unsigned int)(uni(gen)*n) % n;
+            if (a == i || cont[a] > 9) continue;
+            double u[3], len;
+            do { for (double & q : u) q = gauss(gen); len = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]); } while (len < 1e-9);
+            double y[3]; for (int k = 0; k < 3; k++) y[k] = x[3*a+k] + d0*u[k]/len;
+            if (std::sqrt(y[0]*y[0] + y[1]*y[1] + y[2]*y[2]) > wallR) continue;
+            bool clash = false;
+            for (unsigned int j = 0; j < n && !clash; j++){
+                if (j == i) continue;
+                const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
+                clash = dx*dx + dy*dy + dz*dz < min2;
+            }
+            if (clash) continue;
+            trial = h;
+            for (unsigned int j = 0; j < n; j++) if (j != i){
+                const double ox = old[0]-x[3*j], oy = old[1]-x[3*j+1], oz = old[2]-x[3*j+2];
+                const double nx = y[0]-x[3*j], ny = y[1]-x[3*j+1], nz = y[2]-x[3*j+2];
+                binShare(std::sqrt(ox*ox + oy*oy + oz*oz), -wgt[i]*wgt[j], trial);
+                binShare(std::sqrt(nx*nx + ny*ny + nz*nz),  wgt[i]*wgt[j], trial);
+            }
+            const double S2 = scoreOf(trial);
+            for (int k = 0; k < 3; k++) x[3*i+k] = y[k];
+            const double P2 = pairEnergy(nullptr), C2 = coordEnergy(nullptr);
+            for (int k = 0; k < 3; k++) x[3*i+k] = old[k];
+            const double dData = lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow));
+            const double dE = (P2 + C2 - E) + dData;
+            if (!found || dE < bestDE){ found = true; bestDE = dE; bestP = P2; bestC = C2; bestS = S2; bestDD = dData; for (int k = 0; k < 3; k++) bestY[k] = y[k]; bestTrial.swap(trial); }
         }
-        if (clash) continue;
+        if (!found) continue;
         tried++;
-        trial = h;
-        for (unsigned int j = 0; j < n; j++) if (j != i){
-            const double ox = x[3*i]-x[3*j], oy = x[3*i+1]-x[3*j+1], oz = x[3*i+2]-x[3*j+2];
-            const double nx = y[0]-x[3*j], ny = y[1]-x[3*j+1], nz = y[2]-x[3*j+2];
-            binShare(std::sqrt(ox*ox + oy*oy + oz*oz), -wgt[i]*wgt[j], trial);
-            binShare(std::sqrt(nx*nx + ny*ny + nz*nz),  wgt[i]*wgt[j], trial);
-        }
-        const double S2 = scoreOf(trial);
-        double old[3]; for (int k = 0; k < 3; k++){ old[k] = x[3*i+k]; x[3*i+k] = y[k]; }
-        const double E2 = pairEnergy(nullptr) + coordEnergy(nullptr);
-        const double dE = (E2 - E) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow));
-        if (uphill && dE > 0) uphill->push_back(dE);
+        if (uphill && bestDE > 0) uphill->push_back(bestDE);
+        dbgPair += bestP - Epair; dbgCoord += bestC - Ecoord; dbgData += bestDD; dbgN++;
+        const double dE = bestDE, P2 = bestP, C2 = bestC, S2 = bestS, E2 = bestP + bestC;
+        trial.swap(bestTrial);
+        for (int k = 0; k < 3; k++) x[3*i+k] = bestY[k];
+        const unsigned int a = i; (void)a;
         if (dE <= 0 || uni(gen) < std::exp(-dE/std::max(Ts, 1e-12))){
-            h.swap(trial); S = S2; E = E2; accepted++;
-            for (int k = 0; k < 3; k++) v[3*i+k] = v[3*a+k];          // carry on with the neighbour's velocity
+            h.swap(trial); S = S2; E = E2; Epair = P2; Ecoord = C2; accepted++;
+            (void)a;
         } else for (int k = 0; k < 3; k++) x[3*i+k] = old[k];
     }
+    relocPair += dbgPair; relocCoord += dbgCoord; relocData += dbgData; relocN += dbgN;
     return accepted;
 }
 
@@ -820,6 +839,13 @@ GasMDResult GasMD::run(){
             }
             if (acc > 0){ updateBonds(); forces(); computeData(); }
         }
+        if (refining && p.relocateShare > 0 && (step + 1) % p.searchEvery == 0){
+            std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
+            unsigned int tried = 0;
+            const unsigned int acc = searchMoves(T, h, tried, nullptr, !p.relocateLoose, p.relocateShare);
+            res.relocTried += tried; res.relocAccepted += acc;
+            if (acc > 0){ updateBonds(); forces(); computeData(); }
+        }
         if (refining && p.exchange > 0 && (step + 1) % p.exchangeEvery == 0){
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
             exchangeMoves(T, h, added, removed);
@@ -877,8 +903,10 @@ GasMDResult GasMD::run(){
     res.porodVolume = pData->getVolume(); res.binWidth = binWidth; res.bins = maxbin;
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (p.verbose)
-        printf("  FADE-OUT  removed %u, rejected (faded back in) %u   VALENCE %u   SEARCH  accepted %lu of %lu (Ts %.3g)\n",
-               res.faded, res.fadeRejected, p.valence, res.searchAccepted, res.searchTried, res.searchTemperature);
+        printf("  FADE-OUT  removed %u, rejected (faded back in) %u   VALENCE %u   SEARCH  accepted %lu of %lu (Ts %.3g)   RELOCATE accepted %lu of %lu\n",
+               res.faded, res.fadeRejected, p.valence, res.searchAccepted, res.searchTried, res.searchTemperature, res.relocAccepted, res.relocTried);
+    if (p.verbose && relocN)
+        printf("  MOVES  mean energy change of the proposed relocations: pair %+.2f  coordination %+.2f  data %+.2f (well depths)\n", relocPair/relocN, relocCoord/relocN, relocData/relocN);
     if (p.verbose)
         printf("  GAS MD MODEL  atoms %u of %u (clusters %u; started %u, +%u -%u)  score %.4E  Rg %.2f (data %.2f)  contacts/atom %.2f  hull %.2f Vp  %.0f s\n",
                res.finalN, n, cl, res.startN, res.added, res.removed, res.score, res.rg, res.dataRg, res.contactsPerAtom, res.hullOverPorod, res.seconds);
@@ -921,6 +949,8 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
         ": removed " + std::to_string(r.faded) + ", faded back " + std::to_string(r.fadeRejected));
     rem("SEARCH (ADAPTIVE SA)", q.searchShare > 0 ? num(q.searchShare, "%.3f x N relocations every ") + std::to_string(q.searchEvery) + num(q.searchAccept, " steps, acceptance %.2f") +
         num(q.searchHold, " for %.2f of the refinement") + ": accepted " + std::to_string(r.searchAccepted) + " of " + std::to_string(r.searchTried) : std::string("off"));
+    rem("RELOCATION", q.relocateShare > 0 ? num(q.relocateShare, "%.3f x N random atoms every ") + std::to_string(q.searchEvery) + " steps at the MD temperature: accepted " +
+        std::to_string(r.relocAccepted) + " of " + std::to_string(r.relocTried) : std::string("off"));
     rem("QUENCH STEPS", std::to_string(q.quenchSteps) + num(q.quenchFriction, " (friction %.2f, T = 0)"));
     rem("TIME STEP", num(q.dt, "%.4f (time unit s sqrt(m/well depth))"));
     rem("FRICTION", num(q.friction, "%.4f per time unit"));
