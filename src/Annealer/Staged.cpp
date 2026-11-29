@@ -33,6 +33,9 @@
 #include "../Anneal.h"
 #include "../AnnealTrackers.h"
 #include "../HullVolumeCache.h"
+#include <unordered_map>
+#include <queue>
+#include <numeric>
 #include <fstream>
 #include <sstream>
 
@@ -83,6 +86,7 @@ bool Anneal::refineGasModel(PointSetModel *pModel, PofRData *pData, std::string 
     std::cout << " --------------------------------------------------- " << std::endl;
     std::cout << "        LOW-TEMPERATURE REFINEMENT OF THE GAS MODEL  " << std::endl;
     std::uniform_real_distribution<double> uni(0.0, 1.0);
+    dmModel = pModel; dmData = pData;     // direct mode (bins not stored): also when no gas stage ran before
     maxbin = pModel->populateBins(pData);
     unsigned short int * pBin = pModel->getPointerToBins();
     maxbin += 1;
@@ -280,4 +284,77 @@ bool Anneal::refineGasModel(PointSetModel *pModel, PofRData *pData, std::string 
     printf("  REFINED  N %u -> %u  D_KL %.4E -> %.4E  <cost> %.3f -> %.3f  hull %.2f Vp  wrote %s\n",
            startN, wl, startKL, finalKL, startEc, fin.energy(), finalVolume/pData->getVolume(), file.c_str());
     return finalTour.getNumberOfComponents() == 1;
+}
+
+unsigned int Anneal::seedLatticeFromPositions(PointSetModel *pModel, const std::vector<std::array<float,3>> & positions, unsigned int target){
+    const unsigned int total = pModel->getTotalNumberOfBeadsInUniverse();
+    const unsigned int K = pModel->getSizeOfNeighborhood(), noNeighbor = pModel->getNeighborLimit();
+    const unsigned int * nbr = pModel->getDirectPointerToNeighborhood();
+    target = std::min(target, total);
+
+    // distance from each lattice point to the nearest atom (grid of atoms, cell = 2 x the largest atom spacing)
+    float cell = 4.0f*pModel->getBeadRadius();
+    if (positions.size() > 1){
+        double mn = 1e30; for (size_t i = 1; i < std::min<size_t>(positions.size(), 200); i++){
+            const auto & a = positions[0], & b = positions[i];
+            mn = std::min(mn, (double)std::sqrt((a[0]-b[0])*(a[0]-b[0]) + (a[1]-b[1])*(a[1]-b[1]) + (a[2]-b[2])*(a[2]-b[2]))); }
+        cell = std::max(cell, (float)(2.0*mn));
+    }
+    std::unordered_map<long long, std::vector<unsigned int>> grid;
+    auto key = [&](int a, int b, int c){ return ((long long)(a + 4096) << 26) | ((long long)(b + 4096) << 13) | (long long)(c + 4096); };
+    for (unsigned int i = 0; i < positions.size(); i++)
+        grid[key((int)std::floor(positions[i][0]/cell), (int)std::floor(positions[i][1]/cell), (int)std::floor(positions[i][2]/cell))].push_back(i);
+    std::vector<float> dist(total, 1e30f);
+    for (unsigned int b = 0; b < total; b++){
+        const vector3 & v = pModel->getBead(b)->getVec();
+        const int cx = (int)std::floor(v.x/cell), cy = (int)std::floor(v.y/cell), cz = (int)std::floor(v.z/cell);
+        float best = 1e30f;
+        for (int a = cx-1; a <= cx+1; a++) for (int q = cy-1; q <= cy+1; q++) for (int r = cz-1; r <= cz+1; r++){
+            auto it = grid.find(key(a, q, r)); if (it == grid.end()) continue;
+            for (unsigned int i : it->second){
+                const float dx = v.x - positions[i][0], dy = v.y - positions[i][1], dz = v.z - positions[i][2];
+                best = std::min(best, dx*dx + dy*dy + dz*dz);
+            }
+        }
+        dist[b] = best;
+    }
+    std::vector<unsigned int> order(total); std::iota(order.begin(), order.end(), 0u);
+    std::partial_sort(order.begin(), order.begin() + target, order.end(), [&](unsigned int a, unsigned int b){ return dist[a] < dist[b]; });
+    std::vector<uint8_t> in(total, 0);
+    for (unsigned int i = 0; i < target; i++) in[order[i]] = 1;
+
+    // one body: keep the largest piece, then add the free neighbours nearest to the atoms until the target is reached
+    std::vector<int> comp(total, -1); std::vector<unsigned int> sizes; int largest = -1;
+    for (unsigned int i = 0; i < target; i++){
+        const unsigned int s0 = order[i]; if (comp[s0] >= 0) continue;
+        const int id = (int)sizes.size(); sizes.push_back(0);
+        std::vector<unsigned int> stack{s0}; comp[s0] = id;
+        while (!stack.empty()){
+            const unsigned int b = stack.back(); stack.pop_back(); sizes[id]++;
+            for (unsigned int k = 0; k < K; k++){ const unsigned int nb = nbr[(size_t)b*K + k]; if (nb == noNeighbor) break;
+                if (in[nb] && comp[nb] < 0){ comp[nb] = id; stack.push_back(nb); } }
+        }
+        if (largest < 0 || sizes[id] > sizes[largest]) largest = id;
+    }
+    std::vector<unsigned int> body;
+    for (unsigned int i = 0; i < target; i++) if (comp[order[i]] == largest) body.push_back(order[i]); else in[order[i]] = 0;
+    using Item = std::pair<float, unsigned int>;
+    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> frontier;
+    auto pushNeighbours = [&](unsigned int b){ for (unsigned int k = 0; k < K; k++){ const unsigned int nb = nbr[(size_t)b*K + k];
+        if (nb == noNeighbor) break; if (!in[nb]) frontier.push({dist[nb], nb}); } };
+    for (unsigned int b : body) pushNeighbours(b);
+    while (body.size() < target && !frontier.empty()){
+        const unsigned int b = frontier.top().second; frontier.pop();
+        if (in[b]) continue;
+        in[b] = 1; body.push_back(b); pushNeighbours(b);
+    }
+    std::vector<unsigned int> indices(body);
+    indices.reserve(total);
+    for (unsigned int b = 0; b < total; b++) if (!in[b]) indices.push_back(b);
+    pModel->setStartingSet(indices);
+    pModel->setStartingWorkingLimit((unsigned int)body.size());
+    pModel->setBeadAverageAndStdev((unsigned int)body.size(), body.size()*0.2f);
+    logger("LATTICE SEED", formatNumber((unsigned int)body.size()) + " beads from " + formatNumber((unsigned int)positions.size()) +
+           " atoms (largest piece " + formatNumber(largest >= 0 ? sizes[largest] : 0u) + ")");
+    return (unsigned int)body.size();
 }

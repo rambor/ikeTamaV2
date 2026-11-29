@@ -86,3 +86,29 @@ TEST(RegressionStaged, bsaRefinementKeepsOneBodyInBandAndImprovesContacts){
     EXPECT_LT(c1, c0);
     EXPECT_LT(kl1, 1.5*kl0);
 }
+
+// velocity gas -> lattice: the seed has the target size, is one body, sits on the atoms, and refines without the gas stage
+TEST(StagedUnit, latticeSeedFromAtomsIsOneBodyOfTheTargetSize){
+    BSAStaged m;
+    m.anneal.setRandomSeed(5);
+    // atoms: a 40 x 24 x 24 A ellipsoid of points 7 A apart, centred on the origin
+    std::vector<std::array<float,3>> atoms;
+    for (float x = -40; x <= 40; x += 7) for (float y = -24; y <= 24; y += 7) for (float z = -24; z <= 24; z += 7)
+        if (x*x/1600 + y*y/576 + z*z/576 <= 1.0f) atoms.push_back({x, y, z});
+    const unsigned int target = 300;
+    const unsigned int got = m.anneal.seedLatticeFromPositions(&m.model, atoms, target);
+    EXPECT_EQ(got, target);
+    EXPECT_EQ(m.model.getStartingWorkingLimit(), target);
+    std::vector<unsigned int> idx(m.model.getTotalNumberOfBeadsInUniverse());
+    m.model.copyStartingModelIntoVector(idx);
+    EulerTour tour(idx.begin(), target, &m.model);
+    EXPECT_EQ(tour.getNumberOfComponents(), 1);
+    for (unsigned int i = 0; i < target; i++){                 // every bead within 12 A of an atom
+        const vector3 & v = m.model.getBead(idx[i])->getVec();
+        float best = 1e30f;
+        for (auto & a : atoms) best = std::min(best, (v.x-a[0])*(v.x-a[0]) + (v.y-a[1])*(v.y-a[1]) + (v.z-a[2])*(v.z-a[2]));
+        EXPECT_LT(std::sqrt(best), 12.0f);
+    }
+    m.anneal.refineSweeps = 2.0f;                               // the data pointer for direct mode is set by the refinement itself
+    EXPECT_TRUE(m.anneal.refineGasModel(&m.model, &m.data, testfiles::tempPath("staged_seeded"), "seeded"));
+}

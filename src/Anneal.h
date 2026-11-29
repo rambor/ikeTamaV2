@@ -264,6 +264,9 @@ public:
     float scanGasFraction(PointSetModel *pModel, PofRData *pData, unsigned int seeds, float sweeps,
                           std::vector<std::pair<float,double>> & curve, std::string & report);
     bool refineGasModel(PointSetModel *pModel, PofRData *pData, std::string name, const std::string & headerExtra);
+    // starting set on the lattice from an off-lattice model (positions centred on the origin): the target lattice
+    // points nearest to any atom, made one body (largest piece, grown back by the nearest free neighbours)
+    unsigned int seedLatticeFromPositions(PointSetModel *pModel, const std::vector<std::array<float,3>> & positions, unsigned int target);
     float refineSweeps = 20.0f;           // refinement moves = refineSweeps x N ln N
     float refineShare = 0.3f;             // contact potential: share of a typical move's energy change (vs D_KL)
     int refinePotential = 0;              // 0 refine contactCost (minimum at 4 contacts), 1 flat from 4 to 9
