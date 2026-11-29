@@ -16,28 +16,32 @@
 // GasMD: off-lattice shape modelling as a cooling gas of atoms with velocities (ikeTama --gasMD).
 //
 // N atoms (N = fraction x Porod count, the ikeTama bead convention) of unit mass start as a hot gas inside the sphere
-// of diameter dmax, each with a Maxwell-Boltzmann velocity. They move by Langevin dynamics (BAOAB integrator) under
+// of diameter dmax, each with a Maxwell-Boltzmann velocity, and move by Langevin dynamics (BAOAB integrator) under
 //
 //   U = sum over pairs of a Lennard-Jones potential                 (well depth 1, minimum at d0, cut at 2.5 s)
 //     + lambda x N x ln(S + floor)                                 (the data energy)
-//     - G(t) x sum over all pairs 1 / sqrt(r^2 + d0^2)             (weak long-range attraction: droplets drift together)
-//     + soft spherical wall at 0.65 dmax                           (keeps the gas in the box)
+//     + w_h x N x max(0, V_hull / (1.3 Vp) - 1)^2                  (hull phase, until released)
+//     - G(t) x sum over all pairs 1 / sqrt(r^2 + d0^2)             (optional long-range attraction, off by default)
+//     + soft spherical wall at 0.65 dmax
 //
-// d0, the distance of the pair minimum, is set so that the close-packed solid of N atoms fills the Porod volume.
-// S is ikeTama's real-space P(r) score (sum over bins of (model - data probability)^2 / bin width) on a smoothed
-// histogram: each pair distance is shared between the two nearest bin centres, so S is differentiable and every atom
-// feels the exact gradient of the data energy. The logarithm makes the data force follow relative improvements of the
-// fit, from the gas (S ~ 1e-3) down to the floor; below the floor (the data's resolution) the pull stops growing, so
-// the dynamics stay stable and cohesion shapes the finest details.
+// d0 is set so that the close-packed solid of N atoms fills the Porod volume. S is ikeTama's real-space P(r) score on
+// a smoothed histogram (each pair distance shared between the two nearest bin centres), so every atom feels the exact
+// gradient of the fit. The logarithm follows relative improvements of the fit down to the floor, below which the pull
+// stops growing (the data's resolution; it also keeps the dynamics stable). The hull force acts on the hull vertices
+// (exact gradient of the hull volume, qhull).
 //
-// The thermostat temperature falls geometrically from T0 (above the Lennard-Jones critical point, ~1.3: a gas) to T1
-// (a solid) over the cooling steps, and then holds at T1. Low friction keeps the atoms' momentum: they carry over
-// barriers that trap single-particle moves, and droplets drift together and merge. The long-range attraction G fades to
-// 0 over the cooling. P(r) alone cannot tell one body from a body plus detached fragments, so once the largest cluster
-// holds most atoms, atoms of the other clusters feel a constant pull (capture) towards the nearest atom of the body.
-// The data force changes slowly and is applied as an impulse every dataEvery steps (multiple time stepping).
+// Three phases:
+//   cool    temperature falls geometrically from T0 (a gas, above the LJ critical point ~1.3) to T1 (a solid). The hull
+//           restraint shapes the condensing gas and is released once there is one body within 1.05 x the cap, or at
+//           hullReleaseBy of the cooling. Low friction keeps the atoms' momentum: they carry over barriers. Once one
+//           cluster holds most atoms, the others are pulled towards it (capture): P(r) alone cannot tell one body from
+//           a body plus fragments.
+//   refine  at T1 with a lower floor and the data force every step; atoms are added (next to the surface) and removed
+//           (loosely bound ones) by Metropolis moves at T1, within a band around the starting number
+//   quench  damped dynamics at T = 0: the model is a local minimum, not a thermal snapshot
 //
-// The model is the largest cluster (contact within contactRange x d0) of the final state.
+// The data force changes slowly and, while cooling, is applied as an impulse every dataEvery steps (multiple time
+// stepping). The model is the largest cluster of the final state.
 #ifndef IKETAMA_GASMD_H
 #define IKETAMA_GASMD_H
 
@@ -52,7 +56,7 @@ class PofRData;
 struct GasMDParams {
     float fraction = 0.6f;        // atoms = fraction x Porod count (Porod volume / ikeTama bead volume)
     unsigned long coolSteps = 20000;   // MD steps while the temperature falls
-    unsigned long holdSteps = 3000;    // MD steps at the final temperature
+    unsigned long holdSteps = 3000;    // refinement: MD steps at the final temperature (add/remove on, no hull, lower floor)    // MD steps at the final temperature
     float T0 = 2.0f;              // starting temperature (Lennard-Jones units: well depth = 1)
     float T1 = 0.05f;             // final temperature
     float dataWeight = 1.0f;      // lambda: data energy = lambda x N x ln(S + scoreFloor)
@@ -61,11 +65,26 @@ struct GasMDParams {
     float dt = 0.005f;            // time step, in time units
     unsigned int dataEvery = 4;   // recompute the data force every this many steps
     float contactRange = 1.3f;    // contact (clusters, contacts per atom) within contactRange x d0
-    float gravity = 2.0f;         // softened 1/r attraction between all atoms (pulls droplets together), in well depths
+    float gravity = 0.0f;         // softened 1/r attraction between all atoms (pulls droplets together), in well depths
                                   // per atom at the data Rg; fades to 0 over the cooling, off while holding
     float capture = 2.0f;         // once most atoms are one body, atoms of the other clusters are pulled towards the nearest
                                   // atom of the body with this force (well depths / s); 0: off
     unsigned int captureEvery = 20;    // steps between cluster updates for the capture force
+    // hull phase: the convex hull of the atoms is restrained to hullRatio x Porod volume with
+    // hullWeight x N x max(0, V/(hullRatio Vp) - 1)^2 (force on the hull vertices, exact gradient of the volume);
+    // released (scaled by hullRelease) once there is one body inside 1.05 x the cap, or at hullReleaseBy of the cooling
+    float hullWeight = 10.0f;     // well depths (0: no hull phase)
+    float hullRatio = 1.3f;
+    float hullReleaseBy = 0.7f;
+    float hullRelease = 0.0f;
+    // refinement (holdSteps at T1): atoms are added and removed by Metropolis moves at the current temperature
+    double refineFloor = 1.0e-7;  // score floor during the refinement (finer detail from the data; data force every step)
+    float exchange = 0.02f;       // add/remove attempts per event, as a share of the atoms (0: off)
+    unsigned int exchangeEvery = 100;  // MD steps between add/remove events
+    float band = 0.1f;            // atoms stay within (1 +- band) x the starting number
+    float mu = 0.0f;              // chemical potential (well depths): > 0 favours adding atoms
+    unsigned long quenchSteps = 1000;  // final energy minimisation: damped dynamics at T = 0
+    float quenchFriction = 5.0f;
     float maxDataForce = 50.0f;   // cap on the data force on one atom (well depth / s)
     unsigned long seed = 1;
     unsigned int snapshots = 0;   // record this many evenly spaced snapshots (0: none), for animations
@@ -85,7 +104,8 @@ struct GasMDResult {
     std::vector<std::array<float,3>> positions;   // the model: largest cluster of the final state, centred
     double score = 0;             // ikeTama's P(r) score (hard bins) of the model
     double smoothScore = 0;       // the smoothed score of the final state
-    unsigned int startN = 0, finalN = 0, clusters = 0;
+    unsigned int startN = 0, finalN = 0, clusters = 0, added = 0, removed = 0;
+    double hullOverPorod = 0, releasedAt = -1;   // hull of the model / Porod volume; cooling fraction at the hull release (-1: never)
     double contactsPerAtom = 0, rg = 0, seconds = 0, d0 = 0, s = 0, wallRadius = 0;
     GasMDParams params;
     std::string dataFile;
@@ -134,11 +154,21 @@ private:
     void coefficients(const std::vector<double> & h, double S, std::vector<double> & a) const;
     std::vector<double> coeff;                       // dE_data/dh per bin, from the last data pass
     double lastS = 0;
+    unsigned int nRef = 0;                           // starting atoms: data energy prefactor (fixed when atoms are added or removed)
+    double floorNow = 0;                             // score floor in use
+    unsigned int lastClusters = 0;
     double gravityNow = 0;                           // the 1/r attraction constant now (0 in tests)
 
     double wallEnergy(std::vector<double> * forces) const;
     unsigned int clusterLabels(std::vector<int> & label, std::vector<unsigned int> & contacts);
     unsigned int updateCapture(double strength);    // returns the size of the largest cluster
+    double pairEnergyOf(const double * y, int skip) const;   // pair energy of a point with all atoms (brute force)
+    void binShare(double d, double w, std::vector<double> & h) const;   // add a distance (weight w) to a smoothed histogram
+    unsigned int exchangeMoves(double T, std::vector<double> & h, unsigned int & added, unsigned int & removed);
+public:
+    double hullVolume(std::vector<double> * grad);            // convex hull volume (and its gradient, added) of the atoms
+    double hullEnergy(std::vector<double> * forces, double weight);   // hull restraint energy (and forces, added)
+private:
     double radiusOfGyration(const std::vector<unsigned int> * subset = nullptr) const;
     void removeDrift();
 };

@@ -14,9 +14,10 @@
 // limitations under the License.
 //
 // Velocity gas (src/GasMD.cpp, ikeTama --gasMD).
-//   unit:       the data force and the Lennard-Jones force are minus the gradients of their energies (finite
+//   unit:       the data, Lennard-Jones and hull forces are minus the gradients of their energies (finite
 //               differences); the smoothed score tracks ikeTama's hard-binned score
-//   regression: BSA condenses from a gas into one body of all atoms with the data's Rg; a seed reproduces its model
+//   regression: BSA condenses from a gas into one body (hull restrained, then released, refined with add/remove) with the
+//               data's Rg; a seed reproduces its model
 #include "gtest/gtest.h"
 #include <support.hpp>
 #include "TestFiles.h"
@@ -66,6 +67,25 @@ TEST(GasMDUnit, forcesAreMinusTheEnergyGradients){
     EXPECT_GT(checked, 20);
 }
 
+TEST(GasMDUnit, hullForceIsMinusTheHullEnergyGradient){
+    PofRData data(tests::fixture_files("DNA_25bp_v1_pr.dat"), false, false);
+    GasMD gas(&data, quick(5));
+    std::vector<double> xyz = blob(gas, 0.5*data.getDmax(), 23);       // larger than the cap: the restraint is active
+    gas.setPositions(xyz);
+    std::vector<double> f(xyz.size(), 0.0);
+    const double e = gas.hullEnergy(&f, 10.0);
+    ASSERT_GT(e, 0.0);
+    const double h = 1e-4; int moved = 0;
+    for (size_t k = 0; k < xyz.size(); k++){
+        if (f[k] == 0.0) continue;                                // interior atoms feel nothing
+        std::vector<double> y = xyz; y[k] += h; gas.setPositions(y); const double ep = gas.hullEnergy(nullptr, 10.0);
+        y[k] -= 2*h; gas.setPositions(y); const double em = gas.hullEnergy(nullptr, 10.0);
+        EXPECT_NEAR(f[k], -(ep - em)/(2*h), 1e-4*std::max(1.0, std::abs(f[k]))) << "coordinate " << k;
+        moved++;
+    }
+    EXPECT_GT(moved, 12);
+}
+
 TEST(GasMDUnit, smoothScoreTracksTheHardScore){
     PofRData data(tests::fixture_files("DNA_25bp_v1_pr.dat"), false, false);
     GasMD gas(&data, quick(5));
@@ -77,11 +97,13 @@ TEST(GasMDUnit, smoothScoreTracksTheHardScore){
 
 TEST(RegressionGasMD, bsaCondensesIntoOneBodyWithTheDataRg){
     PofRData data(tests::fixture_files("BSA_b_v2_pr.dat"), false, false);
-    GasMDParams p = quick(1); p.coolSteps = 8000; p.holdSteps = 1000;      // 463 atoms: a few seconds
+    GasMDParams p = quick(1); p.coolSteps = 8000; p.holdSteps = 1000; p.quenchSteps = 300;   // 463 atoms: a few seconds
     GasMD gas(&data, p);
     const GasMDResult r = gas.run();
     EXPECT_EQ(r.clusters, 1u);
-    EXPECT_EQ(r.finalN, r.startN);                             // every atom in the one body
+    EXPECT_NEAR((double)r.finalN, (double)r.startN, 0.1*r.startN);   // one body, atoms within the add/remove band
+    EXPECT_GE(r.releasedAt, 0.0);                               // the hull restraint was released
+    EXPECT_LT(r.hullOverPorod, 1.3);
     EXPECT_NEAR(r.rg, data.getRg(), 0.03*data.getRg());        // 28.05 A
     EXPECT_LT(r.score, 1e-4);                                  // the gas starts near 1e-2
     EXPECT_GT(r.contactsPerAtom, 6.0);                         // condensed, not a cloud
@@ -89,7 +111,7 @@ TEST(RegressionGasMD, bsaCondensesIntoOneBodyWithTheDataRg){
 
 TEST(RegressionGasMD, sameSeedSameModel){
     PofRData data(tests::fixture_files("DNA_25bp_v1_pr.dat"), false, false);
-    GasMDParams p = quick(9); p.coolSteps = 1500; p.holdSteps = 300;
+    GasMDParams p = quick(9); p.coolSteps = 1500; p.holdSteps = 300; p.quenchSteps = 100;
     GasMD a(&data, p), b(&data, p);
     const GasMDResult ra = a.run(), rb = b.run();
     ASSERT_EQ(ra.positions.size(), rb.positions.size());
