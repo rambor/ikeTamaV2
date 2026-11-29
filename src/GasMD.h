@@ -55,7 +55,10 @@
 class PofRData;
 
 struct GasMDParams {
-    float fraction = 0.6f;        // atoms = fraction x Porod count (Porod volume / ikeTama bead volume)
+    float fraction = 0.3f;        // atoms = fraction x Porod count (Porod volume / ikeTama bead volume)
+    bool latticeSize = false;     // atom diameter d0 = 2 x the lattice bead radius (bin width x sqrt(3)/6), as the lattice models
+    float atomScale = 1.0f;       // pair minimum d0 = atomScale x the spacing at which N close-packed atoms fill the Porod volume
+                                  // (< 1: smaller atoms, which must form an open network to fill the volume)
     unsigned long coolSteps = 20000;   // MD steps while the temperature falls
     unsigned long holdSteps = 3000;    // refinement: MD steps at the final temperature (add/remove on, no hull, lower floor)    // MD steps at the final temperature
     float T0 = 2.0f;              // starting temperature (Lennard-Jones units: well depth = 1)
@@ -85,6 +88,15 @@ struct GasMDParams {
     unsigned int exchangeEvery = 100;  // MD steps between add/remove events
     float band = 0.1f;            // atoms stay within (1 +- band) x the starting number
     float mu = 0.0f;              // chemical potential (well depths): > 0 favours adding atoms
+    // valence-limited attraction: an atom is attracted only to its `valence` nearest atoms (its satisfaction group;
+    // an incomplete group reaches out to the Lennard-Jones cutoff); other pairs only repel (0: plain Lennard-Jones)
+    unsigned int valence = 0;
+    // fade-out removal during the refinement: a group of the most loosely bound atoms (fadeShare x N) fades out of the
+    // P(r) and the pair forces over fadeSteps while the body relaxes around it, then is removed with the Metropolis
+    // rule on the change of potential energy (minus fadeBias per atom); a rejected group fades back in (0: off)
+    float fadeShare = 0.0f;
+    unsigned int fadeSteps = 150;
+    float fadeBias = 0.0f;
     unsigned long quenchSteps = 1000;  // final energy minimisation: damped dynamics at T = 0
     float quenchFriction = 5.0f;
     float maxDataForce = 50.0f;   // cap on the data force on one atom (well depth / s)
@@ -106,7 +118,7 @@ struct GasMDResult {
     std::vector<std::array<float,3>> positions;   // the model: largest cluster of the final state, centred
     double score = 0;             // ikeTama's P(r) score (hard bins) of the model
     double smoothScore = 0;       // the smoothed score of the final state
-    unsigned int startN = 0, finalN = 0, clusters = 0, added = 0, removed = 0;
+    unsigned int startN = 0, finalN = 0, clusters = 0, added = 0, removed = 0, faded = 0, fadeRejected = 0;
     double hullOverPorod = 0, releasedAt = -1;   // hull of the model / Porod volume; cooling fraction at the hull release (-1: never)
     double contactsPerAtom = 0, rg = 0, seconds = 0, d0 = 0, s = 0, wallRadius = 0;
     GasMDParams params;
@@ -142,6 +154,10 @@ private:
     unsigned int n = 0, maxbin = 0, zeroBin = 0;
     float d0 = 0, s = 0, rcut = 0, wallR = 0, binWidth = 0, invBin = 0;
     std::vector<double> x, v, fPair, fData, fCap;    // 3N each
+    std::vector<double> wgt;                         // per-atom weight in the pair forces and P(r) (1; between 0 and 1 while fading)
+    std::vector<int> bonds;                          // valence: the nearest atoms of each atom (valence slots, -1 empty)
+    void updateBonds();
+    bool bonded(int i, int j) const;
     std::vector<float> target;                       // data probability per bin (maxbin, zero beyond zeroBin)
 
     // cell list for the pair potential and contacts

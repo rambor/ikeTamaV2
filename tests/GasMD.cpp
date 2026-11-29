@@ -42,6 +42,7 @@ std::vector<double> blob(GasMD & gas, double radius, unsigned long seed){
 }
 GasMDParams quick(unsigned long seed){
     GasMDParams p; p.seed = seed; p.verbose = false; p.coolSteps = 6000; p.holdSteps = 1500;
+    p.fraction = 0.6f;                                      // fixed here, so the tests do not move with the default
     return p;
 }
 }

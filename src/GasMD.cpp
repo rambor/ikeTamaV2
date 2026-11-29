@@ -50,7 +50,8 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
     const double vp = pData->getVolume();
     n = (unsigned int)std::lround(p.fraction*vp/vBead);
     if (vp <= 0 || n < 4) throw std::invalid_argument("GasMD: cannot size the model from the Porod volume");
-    d0 = (float)std::cbrt(std::sqrt(2.0)*vp/n);                     // close-packed solid of n atoms fills the Porod volume
+    d0 = p.atomScale*(float)std::cbrt(std::sqrt(2.0)*vp/n);         // atomScale 1: the close-packed solid of n atoms fills the Porod volume
+    if (p.latticeSize) d0 = (float)(2.0*rLattice);                  // the lattice models' bead: radius = bin width x sqrt(3)/6
     s = d0/(float)std::pow(2.0, 1.0/6.0);
     rcut = 2.5f*s;
     wallR = 0.65f*pData->getDmax();                                // the particle fits in a sphere of radius dmax/sqrt(3) at most
@@ -65,11 +66,12 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
     x.assign(3*n, 0.0); v.assign(3*n, 0.0); fPair.assign(3*n, 0.0); fData.assign(3*n, 0.0); fCap.assign(3*n, 0.0);
     coeff.assign(maxbin, 0.0);
     nRef = n; floorNow = p.scoreFloor;
+    wgt.assign(n, 1.0);
 }
 
 void GasMD::setPositions(const std::vector<double> & xyz){
     if (xyz.size() != 3*(size_t)n) throw std::invalid_argument("GasMD::setPositions: expected 3N coordinates");
-    x = xyz;
+    x = xyz; wgt.assign(n, 1.0);
 }
 
 // ------------------------------------------------------------------------------------------------- cell list
@@ -90,8 +92,10 @@ void GasMD::buildCells(float size){
 // Lennard-Jones, shifted to zero at the cutoff
 double GasMD::pairEnergy(std::vector<double> * forces){
     buildCells(rcut);
-    const double s2 = (double)s*s, rc2 = (double)rcut*rcut;
+    const double s2 = (double)s*s, rc2 = (double)rcut*rcut, rmin2 = (double)d0*d0;
     const double sr6c = std::pow(s2/rc2, 3), shift = 4.0*(sr6c*sr6c - sr6c);
+    const bool val = p.valence > 0 && bonds.size() == (size_t)n*p.valence;
+    if (wgt.size() != n) wgt.assign(n, 1.0);
     double e = 0.0;
     #pragma omp parallel for schedule(dynamic, 64) reduction(+:e)
     for (int i = 0; i < (int)n; i++){
@@ -106,14 +110,49 @@ double GasMD::pairEnergy(std::vector<double> * forces){
                 const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2];
                 const double r2 = dx*dx + dy*dy + dz*dz;
                 if (r2 >= rc2) continue;
-                const double sr2 = s2/r2, sr6 = sr2*sr2*sr2;
-                e += 0.5*(4.0*(sr6*sr6 - sr6) - shift);          // each pair seen from both atoms
-                const double g = 24.0*(2.0*sr6*sr6 - sr6)/r2;    // -dU/dr / r
+                const bool attract = !val || bonded(i, j) || bonded(j, i);
+                if (!attract && r2 >= rmin2) continue;               // outside the group: repulsion only (WCA)
+                const double sr2 = s2/r2, sr6 = sr2*sr2*sr2, w = wgt[i]*wgt[j];
+                const double u = attract ? 4.0*(sr6*sr6 - sr6) - shift : 4.0*(sr6*sr6 - sr6) + 1.0;
+                e += 0.5*w*u;                                        // each pair seen from both atoms
+                const double g = w*24.0*(2.0*sr6*sr6 - sr6)/r2;      // -dU/dr / r
                 fx += g*dx; fy += g*dy; fz += g*dz;
             }
         if (forces){ (*forces)[3*i] += fx; (*forces)[3*i+1] += fy; (*forces)[3*i+2] += fz; }
     }
     return e;
+}
+
+bool GasMD::bonded(int i, int j) const {
+    const int * b = &bonds[(size_t)i*p.valence];
+    for (unsigned int k = 0; k < p.valence; k++) if (b[k] == j) return true;
+    return false;
+}
+
+// valence: each atom's `valence` nearest atoms within the Lennard-Jones cutoff
+void GasMD::updateBonds(){
+    if (p.valence == 0) return;
+    buildCells(rcut);
+    const double rc2 = (double)rcut*rcut;
+    bonds.assign((size_t)n*p.valence, -1);
+    #pragma omp parallel for schedule(dynamic, 64)
+    for (int i = 0; i < (int)n; i++){
+        std::vector<std::pair<double,int>> cand;
+        int c[3];
+        for (int k = 0; k < 3; k++) c[k] = std::min(nc - 1, std::max(0, (int)((x[3*i+k] - origin)/cellSize)));
+        for (int a = std::max(0, c[0]-1); a <= std::min(nc-1, c[0]+1); a++)
+        for (int b = std::max(0, c[1]-1); b <= std::min(nc-1, c[1]+1); b++)
+        for (int q = std::max(0, c[2]-1); q <= std::min(nc-1, c[2]+1); q++)
+            for (int j = head[((size_t)a*nc + b)*nc + q]; j >= 0; j = next[j]){
+                if (j == i) continue;
+                const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2];
+                const double r2 = dx*dx + dy*dy + dz*dz;
+                if (r2 < rc2) cand.push_back({r2, j});
+            }
+        const size_t k = std::min<size_t>(p.valence, cand.size());
+        std::partial_sort(cand.begin(), cand.begin() + k, cand.end());
+        for (size_t m = 0; m < k; m++) bonds[(size_t)i*p.valence + m] = cand[m].second;
+    }
 }
 
 double GasMD::wallEnergy(std::vector<double> * forces) const {
@@ -135,6 +174,7 @@ void GasMD::histograms(std::vector<double> & smooth, std::vector<unsigned int> *
                        const std::vector<double> * a){
     smooth.assign(maxbin, 0.0);
     if (hard) hard->assign(maxbin, 0);
+    if (wgt.size() != n) wgt.assign(n, 1.0);
     const double ib = invBin, G = forces ? gravityNow : 0.0, soft2 = (double)d0*d0;
     int threads = 1;
 #ifdef _OPENMP
@@ -162,12 +202,13 @@ void GasMD::histograms(std::vector<double> & smooth, std::vector<unsigned int> *
                 const double u = d*ib - 0.5;
                 const int k0 = (int)std::floor(u);
                 double g = 0.0;
-                if (k0 < 0) hs[0] += 1.0;
-                else if (k0 + 1 >= (int)maxbin) hs[maxbin - 1] += 1.0;
+                const double w = wgt[i]*wgt[j];
+                if (k0 < 0) hs[0] += w;
+                else if (k0 + 1 >= (int)maxbin) hs[maxbin - 1] += w;
                 else {
                     const double f = u - k0;
-                    hs[k0] += 1.0 - f; hs[k0 + 1] += f;
-                    if (a) g = ((*a)[k0 + 1] - (*a)[k0])*ib;           // dE/dd
+                    hs[k0] += w*(1.0 - f); hs[k0 + 1] += w*f;
+                    if (a) g = w*((*a)[k0 + 1] - (*a)[k0])*ib;         // dE/dd
                 }
                 if (hard) hh[hardBin(d, ib, maxbin)]++;
                 if (forces && G > 0.0){                                  // softened 1/r attraction between all pairs
@@ -400,7 +441,7 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
             trial = h;
             for (unsigned int j = 0; j < n; j++) if (j != i){
                 const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2];
-                binShare(std::sqrt(dx*dx + dy*dy + dz*dz), -1.0, trial);
+                binShare(std::sqrt(dx*dx + dy*dy + dz*dz), -wgt[i]*wgt[j], trial);
             }
             const double S2 = scoreOf(trial);
             const double dE = -pairEnergyOf(&x[3*i], (int)i) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) + p.mu;
@@ -408,8 +449,8 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
             if (dE <= 0 || uni(gen) < std::exp(-dE/std::max(T, 1e-12))){
                 const unsigned int last = n - 1;              // swap with the last atom and shrink
                 for (int k = 0; k < 3; k++){ x[3*i+k] = x[3*last+k]; v[3*i+k] = v[3*last+k]; }
-                cont[i] = cont[last]; label[i] = label[last];
-                n--; x.resize(3*n); v.resize(3*n); cont.resize(n); label.resize(n);
+                cont[i] = cont[last]; label[i] = label[last]; wgt[i] = wgt[last];
+                n--; x.resize(3*n); v.resize(3*n); cont.resize(n); label.resize(n); wgt.resize(n);
                 h.swap(trial); S = S2; removed++; accepted++;
             }
         } else {
@@ -429,14 +470,14 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
             trial = h;
             for (unsigned int j = 0; j < n; j++){
                 const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
-                binShare(std::sqrt(dx*dx + dy*dy + dz*dz), 1.0, trial);
+                binShare(std::sqrt(dx*dx + dy*dy + dz*dz), wgt[j], trial);
             }
             const double S2 = scoreOf(trial);
             const double dE = pairEnergyOf(y, -1) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) - p.mu;
             exSumDE[1] += dE;
             if (dE <= 0 || uni(gen) < std::exp(-dE/std::max(T, 1e-12))){
                 for (int k = 0; k < 3; k++){ x.push_back(y[k]); v.push_back(std::sqrt(T)*gauss(gen)); }
-                cont.push_back(1); label.push_back(label[a]); n++;
+                cont.push_back(1); label.push_back(label[a]); wgt.push_back(1.0); n++;
                 h.swap(trial); S = S2; added++; accepted++;
             }
         }
@@ -506,7 +547,7 @@ GasMDResult GasMD::run(){
 
     GasMDResult res;
     res.params = p; res.startN = n; res.d0 = d0; res.s = s; res.wallRadius = wallR;
-    computeData(); forces();
+    updateBonds(); computeData(); forces();
     for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*kick*fData[k];      // first half impulse
 
     if (p.verbose){
@@ -531,6 +572,42 @@ GasMDResult GasMD::run(){
     const double cap = (double)p.hullRatio*pData->getVolume();
     unsigned int added = 0, removed = 0;
 
+    // fade-out removal (refinement): one group at a time
+    std::vector<unsigned int> fadeGroup; int fadeDir = 0; unsigned long fadeT0 = 0; double fadeU0 = 0;
+    auto potential = [&](){ return pairEnergy(nullptr) + dataEnergy(nullptr); };
+    auto startFade = [&](unsigned long step){
+        std::vector<int> lb; std::vector<unsigned int> ct; clusterLabels(lb, ct);
+        const unsigned int lo = (unsigned int)std::ceil((1.0 - p.band)*nRef);
+        unsigned int k = std::max(1u, (unsigned int)std::lround(p.fadeShare*n));
+        if (n <= lo) return;
+        k = std::min(k, n - lo);
+        std::vector<std::pair<double,unsigned int>> order;                  // fewest contacts first, random ties
+        std::uniform_real_distribution<double> u01(0.0, 1.0);
+        for (unsigned int i = 0; i < n; i++) order.push_back({ct[i] + 0.5*u01(gen), i});
+        std::partial_sort(order.begin(), order.begin() + k, order.end());
+        fadeGroup.clear(); for (unsigned int m = 0; m < k; m++) fadeGroup.push_back(order[m].second);
+        fadeU0 = potential(); fadeDir = -1; fadeT0 = step;
+    };
+    auto finishFade = [&](unsigned long step, double T){
+        if (fadeDir < 0){
+            const double dU = potential() - fadeU0 - (double)p.fadeBias*fadeGroup.size();
+            std::uniform_real_distribution<double> u01(0.0, 1.0);
+            if (dU <= 0 || u01(gen) < std::exp(-dU/std::max(T, 1e-12))){
+                std::sort(fadeGroup.rbegin(), fadeGroup.rend());              // remove from the highest index down
+                for (unsigned int i : fadeGroup){
+                    const unsigned int last = n - 1;
+                    for (int k = 0; k < 3; k++){ x[3*i+k] = x[3*last+k]; v[3*i+k] = v[3*last+k]; }
+                    wgt[i] = wgt[last];
+                    n--; x.resize(3*n); v.resize(3*n); wgt.resize(n);
+                }
+                res.faded += (unsigned int)fadeGroup.size(); removed += (unsigned int)fadeGroup.size();
+                fadeGroup.clear(); fadeDir = 0;
+                fPair.assign(3*(size_t)n, 0.0); fData.assign(3*(size_t)n, 0.0); fCap.assign(3*(size_t)n, 0.0);
+                updateBonds(); forces(); computeData();
+            } else { res.fadeRejected += (unsigned int)fadeGroup.size(); fadeDir = 1; fadeT0 = step; }
+        } else { for (unsigned int i : fadeGroup) wgt[i] = 1.0; fadeGroup.clear(); fadeDir = 0; }
+    };
+
     for (unsigned long step = 0; step < total; step++){
         const bool cooling = step < p.coolSteps, refining = !cooling && step < p.coolSteps + p.holdSteps, quench = !cooling && !refining;
         double T = 0.0;
@@ -545,6 +622,15 @@ GasMDResult GasMD::run(){
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] -= 0.5*kick*fData[k];      // close the coarse impulse sequence
             every = 1; kick = dt; computeData(); for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*kick*fData[k]; }
 
+        if (refining && p.fadeShare > 0){
+            if (fadeDir == 0 && step + p.fadeSteps < p.coolSteps + p.holdSteps) startFade(step);
+            if (fadeDir != 0){
+                const double u = std::min(1.0, (double)(step - fadeT0)/p.fadeSteps);
+                for (unsigned int i : fadeGroup) wgt[i] = fadeDir < 0 ? 1.0 - u : u;
+                if (step - fadeT0 >= p.fadeSteps) finishFade(step, T);
+            }
+        }
+        if (!refining && fadeDir != 0){ for (unsigned int i : fadeGroup) wgt[i] = 1.0; fadeGroup.clear(); fadeDir = 0; }
         for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*dt*f[k];                       // B
         for (unsigned int i = 0; i < n; i++){                       // guard against blow-ups from close contacts
             const double sp = std::sqrt(v[3*i]*v[3*i] + v[3*i+1]*v[3*i+1] + v[3*i+2]*v[3*i+2]);
@@ -559,6 +645,7 @@ GasMDResult GasMD::run(){
         for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*dt*f[k];   // B
 
         if ((step + 1) % p.captureEvery == 0){
+            updateBonds();
             const unsigned int biggest = updateCapture(p.capture > 0 ? (double)p.capture/s : 0.0);
             std::vector<int> lb; std::vector<unsigned int> ct;
             if (cooling && hullScale > (double)p.hullRelease){
@@ -579,7 +666,7 @@ GasMDResult GasMD::run(){
         if (refining && p.exchange > 0 && (step + 1) % p.exchangeEvery == 0){
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
             exchangeMoves(T, h, added, removed);
-            forces(); computeData();
+            updateBonds(); forces(); computeData();
         }
         if ((step + 1) % 100 == 0) removeDrift();
 
@@ -631,6 +718,8 @@ GasMDResult GasMD::run(){
     res.porodVolume = pData->getVolume(); res.binWidth = binWidth; res.bins = maxbin;
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (p.verbose)
+        printf("  FADE-OUT  removed %u, rejected (faded back in) %u   VALENCE %u\n", res.faded, res.fadeRejected, p.valence);
+    if (p.verbose)
         printf("  GAS MD MODEL  atoms %u of %u (clusters %u; started %u, +%u -%u)  score %.4E  Rg %.2f (data %.2f)  contacts/atom %.2f  hull %.2f Vp  %.0f s\n",
                res.finalN, n, cl, res.startN, res.added, res.removed, res.score, res.rg, res.dataRg, res.contactsPerAtom, res.hullOverPorod, res.seconds);
     return res;
@@ -655,7 +744,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     out << "REMARK 265\nREMARK 265  PARAMETERS\n";
     rem("SEED", std::to_string(q.seed));
     rem("ATOMS", std::to_string(r.startN) + num(q.fraction, " (%.3f x Porod count)"));
-    rem("PAIR MINIMUM d0", num(r.d0, "%.4f (Angstroms; close packing fills the Porod volume)"));
+    rem("PAIR MINIMUM d0", num(r.d0, "%.4f (Angstroms)") + (q.latticeSize ? std::string(", 2 x the lattice bead radius (bin width x sqrt(3)/6)") : num(q.atomScale, ", %.3f x the close-packing spacing for the Porod volume")));
     rem("LENNARD-JONES s", num(r.s, "%.4f (Angstroms), cut at 2.5 s"));
     rem("WALL RADIUS", num(r.wallRadius, "%.2f (Angstroms)"));
     rem("TEMPERATURE", num(q.T0, "%.4f") + num(q.T1, " -> %.4f (well depth = 1)"));
@@ -665,6 +754,9 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("REFINEMENT STEPS", std::to_string(q.holdSteps) + num(std::max(q.refineT0, q.T1), ", T %.4f") + num(q.T1, " -> %.4f") + num(q.refineFloor, " (score floor %.1E)"));
     rem("ADD / REMOVE", num(q.exchange, "%.3f x N per event") + " every " + std::to_string(q.exchangeEvery) + num(q.band, " steps, band %.2f") + num(q.mu, ", mu %.2f"));
     rem("ATOMS ADDED / REMOVED", std::to_string(r.added) + " / " + std::to_string(r.removed));
+    rem("VALENCE", q.valence ? std::to_string(q.valence) + " nearest atoms attract" : std::string("off (plain Lennard-Jones)"));
+    rem("FADE-OUT REMOVAL", num(q.fadeShare, "%.3f x N per group") + " over " + std::to_string(q.fadeSteps) + num(q.fadeBias, " steps, bias %.2f") +
+        ": removed " + std::to_string(r.faded) + ", faded back " + std::to_string(r.fadeRejected));
     rem("QUENCH STEPS", std::to_string(q.quenchSteps) + num(q.quenchFriction, " (friction %.2f, T = 0)"));
     rem("TIME STEP", num(q.dt, "%.4f (time unit s sqrt(m/well depth))"));
     rem("FRICTION", num(q.friction, "%.4f per time unit"));
