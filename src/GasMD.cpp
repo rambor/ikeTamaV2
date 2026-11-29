@@ -409,7 +409,7 @@ void GasMD::removeDrift(){
 // ------------------------------------------------------------------------------------------------- coordination
 double GasMD::coordEnergy(std::vector<double> * forces){
     if (coordNow <= 0) return 0.0;
-    const double r1 = 1.2*d0, r2 = 1.5*d0, r22 = r2*r2;
+    const double r2 = std::min((double)p.coordOuter*d0, (double)rcut), r1 = std::min((double)p.coordInner*d0, 0.999*r2), r22 = r2*r2;
     buildCells(rcut);
     std::vector<double> c(n, 0.0);
     auto sw = [&](double r, double * ds){            // switching function and its derivative
@@ -916,6 +916,11 @@ GasMDResult GasMD::run(){
             if (coordFrom < 0 && step == coolEnd) coordFrom = (long)step;   // never released: start with the refinement
             coordNow = coordFrom < 0 ? 0.0 : p.coordWeight*std::min(1.0, (double)((long)step - coordFrom)/std::max(1ul, p.coordRamp));
         }
+        else coordNow = p.coordWeight;
+        if (p.coordRelax > 0 && !cooling){                             // fade out over the end of the refinement; off in the quench
+            const double u = refining ? (double)(step - coolEnd)/std::max(1ul, p.holdSteps) : 1.0, r0 = 1.0 - p.coordRelax;
+            coordNow *= u <= r0 ? 1.0 : std::max(0.0, 1.0 - (u - r0)/p.coordRelax);
+        }
         if (step == coolEnd){ floorNow = p.refineFloor; hullScale = std::min(hullScale, (double)p.hullRelease);
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] -= 0.5*kick*fData[k];      // close the coarse impulse sequence
             every = 1; kick = dt; computeData(); for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*kick*fData[k]; }
@@ -1129,6 +1134,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("COOLING STEPS", std::to_string(q.coolSteps));
     rem("TRANSITION HOLD", r.transT > 0 ? std::to_string(q.transHold) + num(r.transT, " steps at T %.4f") + " (from step " + std::to_string(r.transStep) + " of the cooling" +
         (r.transHigh != r.transLow ? num(r.transHigh, "; pilot log10 S %.2f") + num(r.transLow, " -> %.2f, halfway") : std::string("")) + ")" : std::string("off"));
+    rem("CONTACT COUNT", num(q.coordInner, "full within %.2f d0") + num(q.coordOuter, ", 0 beyond %.2f d0") + (q.coordRelax > 0 ? num(q.coordRelax, "; penalty faded out over the last %.2f of the refinement, off in the quench") : std::string("")));
     rem("PARTNER ATTRACTION", q.partners > 0 ? std::to_string(q.partners) + num(100*q.partnerNear, " partners (%.0f%% nearest, rest random)") + ", redrawn every " + std::to_string(q.partnerEvery) +
         num(q.partnerForce, " steps, %.2f well depths / s") + num(q.partnerMin, " x max(0, 1 - c/%.1f)") + (q.partnerRefine > 0 ? num(q.partnerRefine, ", refinement %.2f x") : std::string(", cooling only")) : std::string("off"));
     rem("HULL RESTRAINT", num(q.hullWeight, "%.2f well depths x N x excess^2") + num(q.hullRatio, " at %.2f x Vp"));

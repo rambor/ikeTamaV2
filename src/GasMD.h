@@ -90,6 +90,11 @@ struct GasMDParams {
     float partnerNear = 0.5f;
     unsigned int partnerEvery = 200;
     float partnerMin = 6.0f;
+    // coordination relaxed at the end: over the last coordRelax share of the refinement the weight fades linearly to 0,
+    // and the quench runs without it (0: on to the end)
+    float coordRelax = 0.0f;
+    // contact count range (in d0): full weight within coordInner, fading to 0 at coordOuter (at most the pair cut-off)
+    float coordInner = 1.2f, coordOuter = 1.5f;
     float partnerRefine = 0.0f;   // in the refinement anneal: partner attraction at this share of partnerForce (0: cooling only)
     // hull phase: the convex hull of the atoms is restrained to hullRatio x Porod volume with
     // hullWeight x N x max(0, V/(hullRatio Vp) - 1)^2 (force on the hull vertices, exact gradient of the volume);
