@@ -199,6 +199,8 @@ int main(int argc, char** argv) {
             ("gmdLatticeSize", po::bool_switch(&gmd.latticeSize), "velocity gas: atom diameter = 2 x the lattice bead radius (bin width x sqrt(3)/6), as in the lattice models, instead of filling the Porod volume by close packing")
             ("gmdAtomScale", po::value<float>(&gmd.atomScale)->default_value(gmd.atomScale), "velocity gas: atom size (pair minimum) as a factor of the spacing at which the atoms close-packed fill the Porod volume (< 1: smaller atoms, open network)")
             ("gmdCool", po::value<unsigned long>(&gmd.coolSteps)->default_value(gmd.coolSteps), "velocity gas: MD steps while the temperature falls")
+            ("gmdTransHold", po::value<unsigned long>(&gmd.transHold)->default_value(gmd.transHold), "velocity gas: pause the cooling for this many steps at the condensation transition (halfway down the drop in log S, found by a pilot cooling with the same seed; 0: off)")
+            ("gmdTransT", po::value<float>(&gmd.transT)->default_value(gmd.transT), "velocity gas: temperature of the transition hold (0: found by the pilot cooling)")
             ("gmdHold", po::value<unsigned long>(&gmd.holdSteps)->default_value(gmd.holdSteps), "velocity gas: refinement steps at the final temperature (add/remove on, no hull, lower score floor)")
             ("gmdT0", po::value<float>(&gmd.T0)->default_value(gmd.T0), "velocity gas: starting temperature (Lennard-Jones well depth = 1; critical point ~1.3)")
             ("gmdT1", po::value<float>(&gmd.T1)->default_value(gmd.T1), "velocity gas: final temperature")
@@ -340,8 +342,7 @@ int main(int argc, char** argv) {
                     res = gas.run();
                 } else {
                     gmd.seed = next++;
-                    GasMD gas(&data, gmd);
-                    res = gas.run();
+                    res = GasMD::condense(&data, gmd);
                 }
                 const std::string name = prefix + "_gmd_" + std::to_string(k + 1) + ".pdb";
                 GasMD::writePDB(res, name, "ikeTama --gasMD run " + std::to_string(k + 1) + " of " + std::to_string(gmdRuns));
@@ -694,8 +695,7 @@ int main(int argc, char** argv) {
                 const auto target = (unsigned int)std::lround(gmdLatticeFraction*mainDataset->getVolume()/(4.0/3.0*M_PI*std::pow(mdl.getBeadRadius()*std::sqrt(7.0)/2.0, 3)));
                 for (unsigned int k = 0; k < gmdRuns; k++){
                     gmd.seed = base + k; gmd.snapshots = gmdSnapshots;
-                    GasMD gas(mainDataset, gmd);
-                    GasMDResult res = gas.run();
+                    GasMDResult res = GasMD::condense(mainDataset, gmd);
                     const std::string tag = prefix + "_gmd_" + std::to_string(k + 1);
                     GasMD::writePDB(res, tag + ".pdb", "ikeTama --gasMD run " + std::to_string(k + 1) + " of " + std::to_string(gmdRuns));
                     if (gmdSnapshots) GasMD::writeFrames(res, tag + "_frames.pdb");

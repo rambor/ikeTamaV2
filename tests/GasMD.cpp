@@ -137,3 +137,43 @@ TEST(RegressionGasMD, sameSeedSameModel){
     for (size_t i = 0; i < ra.positions.size(); i++)
         for (int k = 0; k < 3; k++) EXPECT_NEAR(ra.positions[i][k], rb.positions[i][k], 1e-3);
 }
+
+TEST(GasMDUnit, transitionIsHalfwayDownTheDropInLogS){
+    // a synthetic cooling trace: log10 S at -2 in the gas, a drop to -6 between steps 4000 and 5000, noise of 0.3
+    GasMDResult r; std::mt19937 gen(3); std::normal_distribution<double> g(0.0, 0.3);
+    for (unsigned long st = 0; st < 20000; st += 20){
+        const double T = 2.0*std::pow(0.025, st/20000.0);
+        const double l = st < 4000 ? -2.0 : (st < 5000 ? -2.0 - 4.0*(st - 4000)/1000.0 : -6.0);
+        r.trace.push_back({(double)st, T, std::pow(10.0, l + g(gen))});
+    }
+    const GasMDTransition t = GasMD::transition(r);
+    ASSERT_TRUE(t.found);
+    EXPECT_NEAR(t.logHigh, -2.0, 0.2);
+    EXPECT_NEAR(t.logLow, -6.0, 0.3);
+    EXPECT_NEAR((double)t.step, 4500.0, 150.0);                 // halfway down: log10 S = -4
+    EXPECT_NEAR(t.T, 2.0*std::pow(0.025, 4500/20000.0), 0.05);
+
+    GasMDResult flat;                                           // no drop: no transition
+    for (unsigned long st = 0; st < 20000; st += 20) flat.trace.push_back({(double)st, 1.0, std::pow(10.0, -3.0 + g(gen))});
+    EXPECT_FALSE(GasMD::transition(flat).found);
+}
+
+TEST(RegressionGasMD, transitionHoldPausesTheCoolingClock){
+    PofRData data(tests::fixture_files("DNA_25bp_v1_pr.dat"), false, false);
+    GasMDParams p = quick(9); p.coolSteps = 1500; p.holdSteps = 300; p.quenchSteps = 100;
+    GasMDParams pp = p; pp.pilot = true;
+    GasMD pilotGas(&data, pp);
+    const GasMDResult pilot = pilotGas.run();
+    EXPECT_EQ(pilot.trace.size(), 1500u/20);                    // the pilot stops after the cooling
+    p.transHold = 600; p.transT = 1.0f;                         // given: no pilot inside condense
+    const GasMDResult r = GasMD::condense(&data, p);
+    EXPECT_FLOAT_EQ((float)r.transT, 1.0f);
+    EXPECT_NEAR((double)r.transStep, 1500.0*std::log(0.5)/std::log(0.025), 1.0);
+    EXPECT_EQ(r.trace.size(), (1500u + 600u)/20);               // the cooling is longer by the hold
+    // the same trajectory up to the hold, then 600 steps at the hold temperature
+    for (size_t i = 0; i < r.trace.size(); i++){
+        const double st = r.trace[i][0];
+        if (st < r.transStep){ ASSERT_LT(i, pilot.trace.size()); EXPECT_DOUBLE_EQ(r.trace[i][2], pilot.trace[i][2]); EXPECT_DOUBLE_EQ(r.trace[i][1], pilot.trace[i][1]); }
+        else if (st < r.transStep + 600) EXPECT_NEAR(r.trace[i][1], r.trace[r.transStep/20 + 1][1], 1e-12);
+    }
+}

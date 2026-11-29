@@ -645,6 +645,49 @@ unsigned int GasMD::searchMoves(double Ts, std::vector<double> & h, unsigned int
     return accepted;
 }
 
+// ------------------------------------------------------------------------------------------------- transition
+GasMDTransition GasMD::transition(const GasMDResult & r, unsigned long window){
+    GasMDTransition t;
+    const size_t m = r.trace.size();
+    if (m < 10) return t;
+    const double stride = std::max(1.0, r.trace[1][0] - r.trace[0][0]);
+    const long w = std::max(1l, (long)std::lround(window/stride));
+    std::vector<double> l(m), med(m);
+    for (size_t i = 0; i < m; i++) l[i] = std::log10(std::max(r.trace[i][2], 1e-300));
+    for (size_t i = 0; i < m; i++){
+        const size_t a = (size_t)std::max(0l, (long)i - w), b = std::min(m, i + (size_t)w + 1);
+        std::vector<double> q(l.begin() + a, l.begin() + b);
+        std::nth_element(q.begin(), q.begin() + q.size()/2, q.end());
+        med[i] = q[q.size()/2];
+    }
+    t.logHigh = med[0];
+    t.logLow = *std::min_element(med.begin(), med.end());
+    if (t.logHigh - t.logLow < 0.5) return t;                       // no drop (less than half a decade): nothing to hold at
+    const double half = 0.5*(t.logHigh + t.logLow);
+    for (size_t i = 0; i < m; i++) if (med[i] <= half){ t.found = true; t.T = r.trace[i][1]; t.step = (unsigned long)r.trace[i][0]; break; }
+    return t;
+}
+
+GasMDResult GasMD::condense(PofRData *data, GasMDParams params){
+    GasMDTransition tr;
+    if (params.transHold > 0 && params.transT <= 0 && params.start.empty() && params.coolSteps > 0){
+        GasMDParams pp = params; pp.pilot = true; pp.transHold = 0; pp.snapshots = 0; pp.verbose = false;
+        GasMD pilot(data, pp);
+        const GasMDResult pr = pilot.run();
+        tr = transition(pr);
+        if (params.verbose){
+            if (tr.found) printf("  TRANSITION  pilot cooling: running median log10 S %.2f (gas) -> %.2f (condensed), halfway at T %.4f (step %lu)\n",
+                                 tr.logHigh, tr.logLow, tr.T, tr.step);
+            else printf("  TRANSITION  pilot cooling: no drop in log10 S (%.2f -> %.2f): no hold\n", tr.logHigh, tr.logLow);
+        }
+        params.transT = tr.found ? (float)tr.T : 0.0f;
+    }
+    GasMD gas(data, params);
+    GasMDResult res = gas.run();
+    if (tr.found){ res.transHigh = tr.logHigh; res.transLow = tr.logLow; }
+    return res;
+}
+
 // ------------------------------------------------------------------------------------------------- run
 GasMDResult GasMD::run(){
     const auto t0 = std::chrono::steady_clock::now();
@@ -680,7 +723,16 @@ GasMDResult GasMD::run(){
     }
 
     const double dt = (double)p.dt*s, gamma = (double)p.friction/s;      // time unit: s (unit mass and well depth)
-    const unsigned long total = p.coolSteps + p.holdSteps + p.quenchSteps;
+    // transition hold: the cooling clock stops for holdLen steps once T reaches transT
+    unsigned long holdLen = 0, hStart = 0;
+    if (p.transHold > 0 && p.transT > 0 && p.coolSteps > 0 && p.start.empty() && p.transT < p.T0 && p.transT > p.T1){
+        holdLen = p.transHold;
+        hStart = (unsigned long)std::ceil(p.coolSteps*std::log((double)p.transT/p.T0)/std::log((double)p.T1/p.T0));
+        hStart = std::min(hStart, p.coolSteps);
+    }
+    auto clock = [&](unsigned long st) -> unsigned long { return st < hStart ? st : (st < hStart + holdLen ? hStart : st - holdLen); };
+    const unsigned long coolEnd = p.coolSteps + holdLen;
+    const unsigned long total = coolEnd + (p.pilot ? 0ul : p.holdSteps + p.quenchSteps);
     const unsigned long reportEvery = std::max(1ul, total/std::max(1u, p.reports));
     const unsigned long snapEvery = p.snapshots ? std::max(1ul, total/p.snapshots) : 0;
     const double maxStep = 0.2*s;                                   // guard: no atom moves more than 0.2 s per step
@@ -785,20 +837,22 @@ GasMDResult GasMD::run(){
     };
 
     for (unsigned long step = 0; step < total; step++){
-        const bool cooling = step < p.coolSteps, refining = !cooling && step < p.coolSteps + p.holdSteps, quench = !cooling && !refining;
+        const bool cooling = step < coolEnd, refining = !cooling && step < coolEnd + p.holdSteps, quench = !cooling && !refining;
         double T = 0.0;
-        if (cooling) T = p.T0*std::pow((double)p.T1/p.T0, (double)step/p.coolSteps);
+        if (cooling) T = p.T0*std::pow((double)p.T1/p.T0, (double)clock(step)/p.coolSteps);
+        if (holdLen && step == hStart && p.verbose)
+            printf("  TRANSITION HOLD  %lu steps at T %.4f (from step %lu of the cooling)\n", holdLen, T, hStart);
         else if (refining){
-            const double Ta = std::max(p.refineT0, p.T1), u = (double)(step - p.coolSteps)/std::max(1ul, p.holdSteps);
+            const double Ta = std::max(p.refineT0, p.T1), u = (double)(step - coolEnd)/std::max(1ul, p.holdSteps);
             T = Ta*std::pow((double)p.T1/Ta, u);
         }
         const double gam = quench ? (double)p.quenchFriction/s : gamma;
         const double c1 = std::exp(-gam*dt), noise = std::sqrt(1.0 - c1*c1)*std::sqrt(T);
         if (delayCoord){
-            if (coordFrom < 0 && step == p.coolSteps) coordFrom = (long)step;   // never released: start with the refinement
+            if (coordFrom < 0 && step == coolEnd) coordFrom = (long)step;   // never released: start with the refinement
             coordNow = coordFrom < 0 ? 0.0 : p.coordWeight*std::min(1.0, (double)((long)step - coordFrom)/std::max(1ul, p.coordRamp));
         }
-        if (step == p.coolSteps){ floorNow = p.refineFloor; hullScale = std::min(hullScale, (double)p.hullRelease);
+        if (step == coolEnd){ floorNow = p.refineFloor; hullScale = std::min(hullScale, (double)p.hullRelease);
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] -= 0.5*kick*fData[k];      // close the coarse impulse sequence
             every = 1; kick = dt; computeData(); for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*kick*fData[k]; }
 
@@ -812,7 +866,7 @@ GasMDResult GasMD::run(){
                 jumpActive = false;
                 updateBonds(); forces(); computeData();
             }
-            if (!jumpActive && step + p.jumpRelax < p.coolSteps + p.holdSteps){
+            if (!jumpActive && step + p.jumpRelax < coolEnd + p.holdSteps){
                 std::vector<int> lb; std::vector<unsigned int> ct; clusterLabels(lb, ct);
                 jumpU0 = potentialNow(); jumpX = x; jumpV = v;
                 std::uniform_real_distribution<double> u01(0.0, 1.0);
@@ -833,7 +887,7 @@ GasMDResult GasMD::run(){
             }
         }
         if (refining && p.fadeShare > 0 && !jumpActive){
-            if (fadeDir == 0 && step + p.fadeSteps < p.coolSteps + p.holdSteps) startFade(step);
+            if (fadeDir == 0 && step + p.fadeSteps < coolEnd + p.holdSteps) startFade(step);
             if (fadeDir != 0){
                 const double u = std::min(1.0, (double)(step - fadeT0)/p.fadeSteps);
                 for (unsigned int i : fadeGroup) wgt[i] = fadeDir < 0 ? 1.0 - u : u;
@@ -860,7 +914,7 @@ GasMDResult GasMD::run(){
             const unsigned int biggest = updateCapture(p.capture > 0 ? (double)p.capture/s : 0.0);
             std::vector<int> lb; std::vector<unsigned int> ct;
             if (cooling && hullScale > (double)p.hullRelease){
-                const double f01 = (double)(step + 1)/p.coolSteps;
+                const double f01 = (double)clock(step + 1)/p.coolSteps;
                 const double V = hullVolume(nullptr);
                 if ((biggest == n && V <= 1.05*cap) || f01 >= p.hullReleaseBy){
                     hullScale = p.hullRelease; res.releasedAt = f01; if (coordFrom < 0) coordFrom = (long)step + 1;
@@ -870,12 +924,12 @@ GasMDResult GasMD::run(){
             }
         }
         if ((step + 1) % every == 0){                               // slow impulse at the block boundary
-            gravityNow = cooling ? G0*(1.0 - (double)(step + 1)/p.coolSteps) : 0.0;
+            gravityNow = cooling ? G0*(1.0 - (double)clock(step + 1)/p.coolSteps) : 0.0;
             computeData();
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += kick*fData[k];
         }
         if (refining && !jumpActive && p.searchShare > 0 && (step + 1) % p.searchEvery == 0){
-            const double u = (double)(step + 1 - p.coolSteps)/std::max(1ul, p.holdSteps);
+            const double u = (double)(step + 1 - coolEnd)/std::max(1ul, p.holdSteps);
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
             unsigned int tried = 0; std::vector<double> up;
             if (Ts < 0){                                              // calibrate: median uphill change accepted with the target rate
@@ -916,6 +970,7 @@ GasMDResult GasMD::run(){
         if ((step + 1) % 100 == 0) removeDrift();
 
         if (snapEvery && step % snapEvery == 0) record(step, T);
+        if (cooling && step % 20 == 0) res.trace.push_back({(double)step, T, lastS});
         if (p.verbose && (step + 1) % reportEvery == 0){
             double ke = 0; for (double q : v) ke += q*q;
             const unsigned int cl = clusterLabels(label, cont);
@@ -928,6 +983,7 @@ GasMDResult GasMD::run(){
     }
     if (snapEvery) record(total, 0.0);
     res.added = added; res.removed = removed;
+    if (holdLen){ res.transT = p.transT; res.transStep = hStart; }
     res.jumpMeanDU = res.jumpTried ? jumpSumDU/res.jumpTried : 0.0;
     if (p.verbose && p.jumpRelax > 0)
         printf("  JUMP-AND-RELAX  kept %lu of %lu (%u atoms, %u relaxation steps)  mean relaxed energy change %+.2f\n", res.jumpAccepted, res.jumpTried, p.jumpAtoms, p.jumpRelax, res.jumpMeanDU);
@@ -1002,6 +1058,8 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("WALL RADIUS", num(r.wallRadius, "%.2f (Angstroms)"));
     rem("TEMPERATURE", num(q.T0, "%.4f") + num(q.T1, " -> %.4f (well depth = 1)"));
     rem("COOLING STEPS", std::to_string(q.coolSteps));
+    rem("TRANSITION HOLD", r.transT > 0 ? std::to_string(q.transHold) + num(r.transT, " steps at T %.4f") + " (from step " + std::to_string(r.transStep) + " of the cooling" +
+        (r.transHigh != r.transLow ? num(r.transHigh, "; pilot log10 S %.2f") + num(r.transLow, " -> %.2f, halfway") : std::string("")) + ")" : std::string("off"));
     rem("HULL RESTRAINT", num(q.hullWeight, "%.2f well depths x N x excess^2") + num(q.hullRatio, " at %.2f x Vp"));
     rem("HULL RELEASED AT", r.releasedAt < 0 ? std::string("never") : num(100*r.releasedAt, "%.0f%% of the cooling"));
     rem("REFINEMENT STEPS", std::to_string(q.holdSteps) + num(std::max(q.refineT0, q.T1), ", T %.4f") + num(q.T1, " -> %.4f") + num(q.refineFloor, " (score floor %.1E)"));

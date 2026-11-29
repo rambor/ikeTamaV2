@@ -62,6 +62,12 @@ struct GasMDParams {
                                   // (< 1: smaller atoms, which must form an open network to fill the volume)
     unsigned long coolSteps = 20000;   // MD steps while the temperature falls
     unsigned long holdSteps = 3000;    // refinement: MD steps at the final temperature (add/remove on, no hull, lower floor)    // MD steps at the final temperature
+    // transition hold: the cooling pauses for transHold steps at transT (the clock of the cooling stops: hull release,
+    // gravity and every other cooling-fraction rule see the same schedule, only later). transT <= 0 with transHold > 0:
+    // found by GasMD::condense from a pilot cooling (the temperature halfway down the drop in log S)
+    unsigned long transHold = 0;
+    float transT = 0.0f;
+    bool pilot = false;           // stop after the cooling (no refinement, no quench): records the score trace
     float T0 = 2.0f;              // starting temperature (Lennard-Jones units: well depth = 1)
     float T1 = 0.05f;             // final temperature
     float dataWeight = 1.0f;      // lambda: data energy = lambda x N x ln(S + scoreFloor)
@@ -161,12 +167,26 @@ struct GasMDResult {
     unsigned int bins = 0;
     std::vector<unsigned int> contactHistogram;
     std::vector<GasMDSnapshot> snapshots;
+    std::vector<std::array<double,3>> trace;    // cooling: (step, T, smoothed score S) every 20 steps
+    double transT = 0, transHigh = 0, transLow = 0;   // transition hold: temperature, log10 S plateaus above and below it
+    unsigned long transStep = 0;                // step of the cooling clock at which the hold started
+};
+
+struct GasMDTransition {
+    bool found = false;
+    double T = 0, logHigh = 0, logLow = 0;      // halfway temperature; running-median log10 S of the gas and of the condensed state
+    unsigned long step = 0;
 };
 
 class GasMD {
 public:
     GasMD(PofRData *data, GasMDParams params);
     GasMDResult run();
+    // the condensation transition in a cooling's score trace: running median (+-window steps) of log10 S, the gas level
+    // (at the start) and the condensed level (the lowest median); the transition is where the median first falls halfway
+    static GasMDTransition transition(const GasMDResult & r, unsigned long window = 500);
+    // run with the transition hold: a pilot cooling (same seed) finds transT when it is not given, then the full run
+    static GasMDResult condense(PofRData *data, GasMDParams params);
     static void writePDB(const GasMDResult & r, const std::string & filename, const std::string & remark = "");
     static void writeFrames(const GasMDResult & r, const std::string & filename);   // snapshots, one MODEL each
 
