@@ -546,6 +546,31 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
 }
 
 
+
+bool GasMD::hollowSite(unsigned int i, const std::vector<unsigned int> & cont, double * y){
+    std::uniform_real_distribution<double> uni(0.0, 1.0);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    const double min2 = 0.81*(double)d0*d0, nb2 = 2.25*(double)d0*d0;
+    int bestNb = -1;
+    for (int c = 0; c < 12; c++){
+        const unsigned int a = (unsigned int)(uni(gen)*n) % n;
+        if (a == i || cont[a] > 9) continue;
+        double u[3], len;
+        do { for (double & q : u) q = gauss(gen); len = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]); } while (len < 1e-9);
+        double z[3]; for (int k = 0; k < 3; k++) z[k] = x[3*a+k] + d0*u[k]/len;
+        if (std::sqrt(z[0]*z[0] + z[1]*z[1] + z[2]*z[2]) > wallR) continue;
+        bool clash = false; int nbs = 0;
+        for (unsigned int j = 0; j < n && !clash; j++){
+            if (j == i) continue;
+            const double dx = z[0]-x[3*j], dy = z[1]-x[3*j+1], dz = z[2]-x[3*j+2];
+            const double r2 = dx*dx + dy*dy + dz*dz;
+            clash = r2 < min2; if (r2 < nb2) nbs++;
+        }
+        if (!clash && nbs > bestNb){ bestNb = nbs; for (int k = 0; k < 3; k++) y[k] = z[k]; }
+    }
+    return bestNb >= 0;
+}
+
 // adaptive-SA relocation: move a loosely bound atom to a free site next to a surface atom, Metropolis at Ts on the total
 // potential energy (pair + coordination + data); h is the smoothed histogram of the current atoms (kept up to date)
 unsigned int GasMD::searchMoves(double Ts, std::vector<double> & h, unsigned int & tried, std::vector<double> * uphill, bool anyAtom, float share){
@@ -717,6 +742,11 @@ GasMDResult GasMD::run(){
     long coordFrom = delayCoord ? -1 : 0;                          // step at which the coordination ramp starts (-1: not yet)
     coordNow = delayCoord ? 0.0 : p.coordWeight;
 
+    // jump-and-relax (refinement)
+    bool jumpActive = false; unsigned long jumpT0 = 0; double jumpU0 = 0; std::vector<double> jumpX, jumpV;
+    double jumpSumDU = 0;
+    auto potentialNow = [&](){ return pairEnergy(nullptr) + coordEnergy(nullptr) + dataEnergy(nullptr); };
+
     // fade-out removal (refinement): one group at a time
     std::vector<unsigned int> fadeGroup; int fadeDir = 0; unsigned long fadeT0 = 0; double fadeU0 = 0;
     auto potential = [&](){ return pairEnergy(nullptr) + dataEnergy(nullptr) + coordEnergy(nullptr); };
@@ -771,7 +801,37 @@ GasMDResult GasMD::run(){
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] -= 0.5*kick*fData[k];      // close the coarse impulse sequence
             every = 1; kick = dt; computeData(); for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*kick*fData[k]; }
 
-        if (refining && p.fadeShare > 0){
+        if (refining && p.jumpRelax > 0){
+            if (jumpActive && step - jumpT0 >= p.jumpRelax){
+                const double dU = potentialNow() - jumpU0;
+                std::uniform_real_distribution<double> u01(0.0, 1.0);
+                res.jumpTried++; jumpSumDU += dU;
+                if (dU <= 0 || u01(gen) < std::exp(-dU/std::max(T, 1e-12))) res.jumpAccepted++;
+                else { x = jumpX; v = jumpV; }
+                jumpActive = false;
+                updateBonds(); forces(); computeData();
+            }
+            if (!jumpActive && step + p.jumpRelax < p.coolSteps + p.holdSteps){
+                std::vector<int> lb; std::vector<unsigned int> ct; clusterLabels(lb, ct);
+                jumpU0 = potentialNow(); jumpX = x; jumpV = v;
+                std::uniform_real_distribution<double> u01(0.0, 1.0);
+                std::normal_distribution<double> g01(0.0, 1.0);
+                std::vector<std::pair<double,unsigned int>> order;
+                for (unsigned int i = 0; i < n; i++) order.push_back({(p.relocateLoose ? ct[i] : 0.0) + u01(gen), i});
+                std::sort(order.begin(), order.end());
+                const size_t pool = p.relocateLoose ? std::max<size_t>(1, n/4) : (size_t)n;
+                unsigned int moved = 0;
+                for (unsigned int m = 0; m < p.jumpAtoms; m++){
+                    const unsigned int i = order[(size_t)(u01(gen)*pool) % pool].second;
+                    double y[3];
+                    if (!hollowSite(i, ct, y)) continue;
+                    for (int k = 0; k < 3; k++){ x[3*i+k] = y[k]; v[3*i+k] = std::sqrt(T)*g01(gen); }
+                    moved++;
+                }
+                if (moved){ jumpActive = true; jumpT0 = step; updateBonds(); forces(); computeData(); }
+            }
+        }
+        if (refining && p.fadeShare > 0 && !jumpActive){
             if (fadeDir == 0 && step + p.fadeSteps < p.coolSteps + p.holdSteps) startFade(step);
             if (fadeDir != 0){
                 const double u = std::min(1.0, (double)(step - fadeT0)/p.fadeSteps);
@@ -779,6 +839,7 @@ GasMDResult GasMD::run(){
                 if (step - fadeT0 >= p.fadeSteps) finishFade(step, T);
             }
         }
+        if (!refining && jumpActive){ x = jumpX; v = jumpV; jumpActive = false; updateBonds(); forces(); computeData(); }
         if (!refining && fadeDir != 0){ for (unsigned int i : fadeGroup) wgt[i] = 1.0; fadeGroup.clear(); fadeDir = 0; }
         for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*dt*f[k];                       // B
         for (unsigned int i = 0; i < n; i++){                       // guard against blow-ups from close contacts
@@ -812,7 +873,7 @@ GasMDResult GasMD::run(){
             computeData();
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += kick*fData[k];
         }
-        if (refining && p.searchShare > 0 && (step + 1) % p.searchEvery == 0){
+        if (refining && !jumpActive && p.searchShare > 0 && (step + 1) % p.searchEvery == 0){
             const double u = (double)(step + 1 - p.coolSteps)/std::max(1ul, p.holdSteps);
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
             unsigned int tried = 0; std::vector<double> up;
@@ -839,14 +900,14 @@ GasMDResult GasMD::run(){
             }
             if (acc > 0){ updateBonds(); forces(); computeData(); }
         }
-        if (refining && p.relocateShare > 0 && (step + 1) % p.searchEvery == 0){
+        if (refining && !jumpActive && p.relocateShare > 0 && (step + 1) % p.searchEvery == 0){
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
             unsigned int tried = 0;
             const unsigned int acc = searchMoves(T, h, tried, nullptr, !p.relocateLoose, p.relocateShare);
             res.relocTried += tried; res.relocAccepted += acc;
             if (acc > 0){ updateBonds(); forces(); computeData(); }
         }
-        if (refining && p.exchange > 0 && (step + 1) % p.exchangeEvery == 0){
+        if (refining && !jumpActive && p.exchange > 0 && (step + 1) % p.exchangeEvery == 0){
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
             exchangeMoves(T, h, added, removed);
             updateBonds(); forces(); computeData();
@@ -866,6 +927,9 @@ GasMDResult GasMD::run(){
     }
     if (snapEvery) record(total, 0.0);
     res.added = added; res.removed = removed;
+    res.jumpMeanDU = res.jumpTried ? jumpSumDU/res.jumpTried : 0.0;
+    if (p.verbose && p.jumpRelax > 0)
+        printf("  JUMP-AND-RELAX  kept %lu of %lu (%u atoms, %u relaxation steps)  mean relaxed energy change %+.2f\n", res.jumpAccepted, res.jumpTried, p.jumpAtoms, p.jumpRelax, res.jumpMeanDU);
     if (p.verbose && p.exchange > 0)
         printf("  ADD/REMOVE  remove: tried %lu, no loose atom %lu, at band %lu, <dE> %.2f   add: tried %lu, no surface atom %lu, clash %lu, at band %lu, <dE> %.2f\n",
                exTried[0], exNoCandidate[0], exBand[0], exSumDE[0]/std::max(1ul, exTried[0]-exNoCandidate[0]-exBand[0]),
@@ -951,6 +1015,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
         num(q.searchHold, " for %.2f of the refinement") + ": accepted " + std::to_string(r.searchAccepted) + " of " + std::to_string(r.searchTried) : std::string("off"));
     rem("RELOCATION", q.relocateShare > 0 ? num(q.relocateShare, "%.3f x N random atoms every ") + std::to_string(q.searchEvery) + " steps at the MD temperature: accepted " +
         std::to_string(r.relocAccepted) + " of " + std::to_string(r.relocTried) : std::string("off"));
+    rem("JUMP-AND-RELAX", q.jumpRelax > 0 ? std::to_string(q.jumpAtoms) + " atom(s), " + std::to_string(q.jumpRelax) + " relaxation steps: kept " + std::to_string(r.jumpAccepted) + " of " + std::to_string(r.jumpTried) + num(r.jumpMeanDU, ", mean change %+.2f") : std::string("off"));
     rem("QUENCH STEPS", std::to_string(q.quenchSteps) + num(q.quenchFriction, " (friction %.2f, T = 0)"));
     rem("TIME STEP", num(q.dt, "%.4f (time unit s sqrt(m/well depth))"));
     rem("FRICTION", num(q.friction, "%.4f per time unit"));

@@ -225,6 +225,8 @@ int main(int argc, char** argv) {
             ("gmdTrialCool", po::value<unsigned long>(&gmdTrialCool)->default_value(gmdTrialCool), "velocity gas: cooling steps of each trial condensation")
             ("gmdRelocate", po::value<float>(&gmd.relocateShare)->default_value(gmd.relocateShare), "velocity gas: refinement: relocation attempts (random atom to a free site next to the surface) per event as a share of the atoms, Metropolis at the MD temperature (0: off)")
             ("gmdRelocateLoose", po::bool_switch(&gmd.relocateLoose), "velocity gas: relocate atoms from the quarter with the fewest contacts instead of any atom")
+            ("gmdJump", po::value<unsigned int>(&gmd.jumpRelax)->default_value(gmd.jumpRelax), "velocity gas: jump-and-relax in the refinement: relaxation MD steps after each jump before it is kept or undone by the Metropolis rule (0: off)")
+            ("gmdJumpAtoms", po::value<unsigned int>(&gmd.jumpAtoms)->default_value(gmd.jumpAtoms), "velocity gas: atoms moved per jump")
             ("gmdSearch", po::value<float>(&gmd.searchShare)->default_value(gmd.searchShare), "velocity gas: adaptive simulated annealing in the refinement: relocation attempts per event as a share of the atoms (0: off)")
             ("gmdSearchEvery", po::value<unsigned int>(&gmd.searchEvery)->default_value(gmd.searchEvery), "velocity gas: MD steps between relocation events")
             ("gmdSearchAccept", po::value<float>(&gmd.searchAccept)->default_value(gmd.searchAccept), "velocity gas: target acceptance of the relocations while searching")
