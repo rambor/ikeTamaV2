@@ -195,6 +195,7 @@ int main(int argc, char** argv) {
             ("gasMD", po::bool_switch(&useGasMD), "velocity gas: atoms with velocities (Langevin dynamics, Lennard-Jones pairs, data force from P(r)) cool from a gas and condense into the shape; writes the off-lattice model, and with --gmdLattice also hands it to the lattice refinement")
             ("gmdRuns", po::value<unsigned int>(&gmdRuns)->default_value(gmdRuns), "velocity gas: number of runs (seeds rngSeed, rngSeed+1, ...)")
             ("gmdFraction", po::value<float>(&gmd.fraction)->default_value(gmd.fraction), "velocity gas: atoms = gmdFraction x Porod count (their size is set so that close packing fills the Porod volume)")
+            ("gmdRadiusBins", po::value<float>(&gmd.radiusBins)->default_value(gmd.radiusBins), "velocity gas: atom radius as a share of the P(r) bin width (e.g. 0.495: diameter 0.99 x bin width); 0: size from the Porod volume")
             ("gmdLatticeSize", po::bool_switch(&gmd.latticeSize), "velocity gas: atom diameter = 2 x the lattice bead radius (bin width x sqrt(3)/6), as in the lattice models, instead of filling the Porod volume by close packing")
             ("gmdAtomScale", po::value<float>(&gmd.atomScale)->default_value(gmd.atomScale), "velocity gas: atom size (pair minimum) as a factor of the spacing at which the atoms close-packed fill the Porod volume (< 1: smaller atoms, open network)")
             ("gmdCool", po::value<unsigned long>(&gmd.coolSteps)->default_value(gmd.coolSteps), "velocity gas: MD steps while the temperature falls")

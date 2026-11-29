@@ -56,6 +56,7 @@ class PofRData;
 
 struct GasMDParams {
     float fraction = 0.3f;        // atoms = fraction x Porod count (Porod volume / ikeTama bead volume)
+    float radiusBins = 0.0f;      // atom radius = radiusBins x bin width (e.g. 0.495: diameter 0.99 bin width); 0: off
     bool latticeSize = false;     // atom diameter d0 = 2 x the lattice bead radius (bin width x sqrt(3)/6), as the lattice models
     float atomScale = 1.0f;       // pair minimum d0 = atomScale x the spacing at which N close-packed atoms fill the Porod volume
                                   // (< 1: smaller atoms, which must form an open network to fill the volume)
