@@ -208,6 +208,7 @@ int main(int argc, char** argv) {
             ("gmdHullRatio", po::value<float>(&gmd.hullRatio)->default_value(gmd.hullRatio), "velocity gas: hull cap / Porod volume")
             ("gmdHullReleaseBy", po::value<float>(&gmd.hullReleaseBy)->default_value(gmd.hullReleaseBy), "velocity gas: release the hull restraint at the latest at this fraction of the cooling (earlier once one body is inside 1.05 x the cap)")
             ("gmdHullRelease", po::value<float>(&gmd.hullRelease)->default_value(gmd.hullRelease), "velocity gas: hull weight after the release, as a factor (0: off)")
+            ("gmdRefineT0", po::value<float>(&gmd.refineT0)->default_value(gmd.refineT0), "velocity gas: refinement anneal: reheat to this temperature and cool to gmdT1 (<= gmdT1: held at gmdT1)")
             ("gmdRefineFloor", po::value<double>(&gmd.refineFloor)->default_value(gmd.refineFloor), "velocity gas: score floor during the refinement")
             ("gmdExchange", po::value<float>(&gmd.exchange)->default_value(gmd.exchange), "velocity gas: add/remove attempts per event during the refinement, as a share of the atoms (0: off)")
             ("gmdExchangeEvery", po::value<unsigned int>(&gmd.exchangeEvery)->default_value(gmd.exchangeEvery), "velocity gas: MD steps between add/remove events")

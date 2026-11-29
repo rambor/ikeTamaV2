@@ -36,8 +36,9 @@
 //           hullReleaseBy of the cooling. Low friction keeps the atoms' momentum: they carry over barriers. Once one
 //           cluster holds most atoms, the others are pulled towards it (capture): P(r) alone cannot tell one body from
 //           a body plus fragments.
-//   refine  at T1 with a lower floor and the data force every step; atoms are added (next to the surface) and removed
-//           (loosely bound ones) by Metropolis moves at T1, within a band around the starting number
+//   refine  an anneal: reheated to refineT0 (soft enough to reshape) and cooled geometrically to T1, with a lower floor
+//           and the data force every step; atoms are added (next to the surface) and removed (loosely bound ones) by
+//           Metropolis moves at the current temperature, within a band around the starting number
 //   quench  damped dynamics at T = 0: the model is a local minimum, not a thermal snapshot
 //
 // The data force changes slowly and, while cooling, is applied as an impulse every dataEvery steps (multiple time
@@ -78,6 +79,7 @@ struct GasMDParams {
     float hullReleaseBy = 0.7f;
     float hullRelease = 0.0f;
     // refinement (holdSteps at T1): atoms are added and removed by Metropolis moves at the current temperature
+    float refineT0 = 0.4f;        // refinement anneal: reheat to refineT0 and cool geometrically to T1 (<= T1: held at T1)
     double refineFloor = 1.0e-7;  // score floor during the refinement (finer detail from the data; data force every step)
     float exchange = 0.02f;       // add/remove attempts per event, as a share of the atoms (0: off)
     unsigned int exchangeEvery = 100;  // MD steps between add/remove events
@@ -157,6 +159,8 @@ private:
     unsigned int nRef = 0;                           // starting atoms: data energy prefactor (fixed when atoms are added or removed)
     double floorNow = 0;                             // score floor in use
     unsigned int lastClusters = 0;
+    unsigned long exTried[2] = {0,0}, exNoCandidate[2] = {0,0}, exClash = 0, exBand[2] = {0,0};   // add/remove statistics
+    double exSumDE[2] = {0,0};
     double gravityNow = 0;                           // the 1/r attraction constant now (0 in tests)
 
     double wallEnergy(std::vector<double> * forces) const;
