@@ -87,6 +87,24 @@ TEST(GasMDUnit, hullForceIsMinusTheHullEnergyGradient){
     EXPECT_GT(moved, 12);
 }
 
+TEST(GasMDUnit, coordinationForceIsMinusItsEnergyGradient){
+    PofRData data(tests::fixture_files("DNA_25bp_v1_pr.dat"), false, false);
+    GasMDParams p = quick(5); p.coordWeight = 1.5f; p.coordMin = 4.0f; p.coordMax = 7.0f;
+    GasMD gas(&data, p);
+    std::vector<double> xyz = blob(gas, 0.35*data.getDmax(), 31);
+    gas.setPositions(xyz);
+    std::vector<double> f(xyz.size(), 0.0);
+    ASSERT_GT(gas.coordEnergy(&f), 0.0);
+    const double h = 1e-5; int checked = 0;
+    for (size_t k = 0; k < xyz.size(); k += 5){
+        std::vector<double> y = xyz; y[k] += h; gas.setPositions(y); const double ep = gas.coordEnergy(nullptr);
+        y[k] -= 2*h; gas.setPositions(y); const double em = gas.coordEnergy(nullptr);
+        EXPECT_NEAR(f[k], -(ep - em)/(2*h), 1e-4*std::max(1.0, std::abs(f[k]))) << "coordinate " << k;
+        checked++;
+    }
+    EXPECT_GT(checked, 20);
+}
+
 TEST(GasMDUnit, smoothScoreTracksTheHardScore){
     PofRData data(tests::fixture_files("DNA_25bp_v1_pr.dat"), false, false);
     GasMD gas(&data, quick(5));

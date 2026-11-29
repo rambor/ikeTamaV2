@@ -91,6 +91,12 @@ struct GasMDParams {
     // valence-limited attraction: an atom is attracted only to its `valence` nearest atoms (its satisfaction group;
     // an incomplete group reaches out to the Lennard-Jones cutoff); other pairs only repel (0: plain Lennard-Jones)
     unsigned int valence = 0;
+    // U-shaped coordination potential: coordWeight x sum over atoms of (coordMin - c)^2 below coordMin and
+    // (c - coordMax)^2 above coordMax (coordMax 0: no upper wall); c is a smooth contact count (1 within 1.2 d0,
+    // cosine switch to 0 at 1.5 d0). Drives poorly connected atoms (1 or 2 neighbours) to condense locally.
+    float coordWeight = 0.0f;
+    float coordMin = 4.0f;
+    float coordMax = 0.0f;
     // fade-out removal during the refinement: a group of the most loosely bound atoms (fadeShare x N) fades out of the
     // P(r) and the pair forces over fadeSteps while the body relaxes around it, then is removed with the Metropolis
     // rule on the change of potential energy (minus fadeBias per atom); a rejected group fades back in (0: off)
@@ -188,6 +194,7 @@ private:
 public:
     double hullVolume(std::vector<double> * grad);            // convex hull volume (and its gradient, added) of the atoms
     double hullEnergy(std::vector<double> * forces, double weight);   // hull restraint energy (and forces, added)
+    double coordEnergy(std::vector<double> * forces);         // coordination potential (and forces, added)
 private:
     double radiusOfGyration(const std::vector<unsigned int> * subset = nullptr) const;
     void removeDrift();

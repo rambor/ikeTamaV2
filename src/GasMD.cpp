@@ -343,6 +343,65 @@ void GasMD::removeDrift(){
 }
 
 
+
+// ------------------------------------------------------------------------------------------------- coordination
+double GasMD::coordEnergy(std::vector<double> * forces){
+    if (p.coordWeight <= 0) return 0.0;
+    const double r1 = 1.2*d0, r2 = 1.5*d0, r22 = r2*r2;
+    buildCells(rcut);
+    std::vector<double> c(n, 0.0);
+    auto sw = [&](double r, double * ds){            // switching function and its derivative
+        if (r <= r1){ if (ds) *ds = 0.0; return 1.0; }
+        const double t = M_PI*(r - r1)/(r2 - r1);
+        if (ds) *ds = -0.5*std::sin(t)*M_PI/(r2 - r1);
+        return 0.5*(1.0 + std::cos(t));
+    };
+    auto visit = [&](int i, auto && fn){
+        int cc[3];
+        for (int k = 0; k < 3; k++) cc[k] = std::min(nc - 1, std::max(0, (int)((x[3*i+k] - origin)/cellSize)));
+        for (int a = std::max(0, cc[0]-1); a <= std::min(nc-1, cc[0]+1); a++)
+        for (int b = std::max(0, cc[1]-1); b <= std::min(nc-1, cc[1]+1); b++)
+        for (int q = std::max(0, cc[2]-1); q <= std::min(nc-1, cc[2]+1); q++)
+            for (int j = head[((size_t)a*nc + b)*nc + q]; j >= 0; j = next[j]){
+                if (j == i) continue;
+                const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2];
+                const double r2v = dx*dx + dy*dy + dz*dz;
+                if (r2v >= r22) continue;
+                fn(j, dx, dy, dz, std::sqrt(r2v));
+            }
+    };
+    #pragma omp parallel for schedule(dynamic, 64)
+    for (int i = 0; i < (int)n; i++){
+        double ci = 0.0;
+        visit(i, [&](int j, double, double, double, double r){ ci += wgt[j]*sw(r, nullptr); });
+        c[i] = ci;
+    }
+    const double lo = p.coordMin, hi = p.coordMax, k = p.coordWeight;
+    std::vector<double> dfdc(n, 0.0);
+    double e = 0.0;
+    for (unsigned int i = 0; i < n; i++){
+        double f = 0.0, d = 0.0;
+        if (c[i] < lo){ f = (lo - c[i])*(lo - c[i]); d = -2.0*(lo - c[i]); }
+        else if (hi > 0 && c[i] > hi){ f = (c[i] - hi)*(c[i] - hi); d = 2.0*(c[i] - hi); }
+        e += k*wgt[i]*f; dfdc[i] = k*wgt[i]*d;
+    }
+    if (forces){
+        #pragma omp parallel for schedule(dynamic, 64)
+        for (int i = 0; i < (int)n; i++){
+            double fx = 0, fy = 0, fz = 0;
+            visit(i, [&](int j, double dx, double dy, double dz, double r){
+                double ds; sw(r, &ds);
+                if (ds == 0.0) return;
+                // dE/dx_i = sum_j (dfdc_i w_j + dfdc_j w_i) ds/dr (x_i - x_j)/r
+                const double g = (dfdc[i]*wgt[j] + dfdc[j]*wgt[i])*ds/r;
+                fx -= g*dx; fy -= g*dy; fz -= g*dz;
+            });
+            (*forces)[3*i] += fx; (*forces)[3*i+1] += fy; (*forces)[3*i+2] += fz;
+        }
+    }
+    return e;
+}
+
 // ------------------------------------------------------------------------------------------------- hull
 // V = 1/6 sum over outward triangles a.(b x c): dV/da = (b x c)/6 summed over the triangles at a
 double GasMD::hullVolume(std::vector<double> * grad){
@@ -537,7 +596,7 @@ GasMDResult GasMD::run(){
     std::vector<double> & f = fPair;
     auto forces = [&](){
         fPair.assign(3*(size_t)n, 0.0);
-        pairEnergy(&fPair); wallEnergy(&fPair);
+        pairEnergy(&fPair); wallEnergy(&fPair); coordEnergy(&fPair);
         if (fCap.size() == fPair.size()) for (size_t k = 0; k < fPair.size(); k++) fPair[k] += fCap[k];
     };
     unsigned int every = p.dataEvery;                               // data impulse interval (1 in the refinement: the fit is stiffer)
@@ -574,7 +633,7 @@ GasMDResult GasMD::run(){
 
     // fade-out removal (refinement): one group at a time
     std::vector<unsigned int> fadeGroup; int fadeDir = 0; unsigned long fadeT0 = 0; double fadeU0 = 0;
-    auto potential = [&](){ return pairEnergy(nullptr) + dataEnergy(nullptr); };
+    auto potential = [&](){ return pairEnergy(nullptr) + dataEnergy(nullptr) + coordEnergy(nullptr); };
     auto startFade = [&](unsigned long step){
         std::vector<int> lb; std::vector<unsigned int> ct; clusterLabels(lb, ct);
         const unsigned int lo = (unsigned int)std::ceil((1.0 - p.band)*nRef);
@@ -754,6 +813,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("REFINEMENT STEPS", std::to_string(q.holdSteps) + num(std::max(q.refineT0, q.T1), ", T %.4f") + num(q.T1, " -> %.4f") + num(q.refineFloor, " (score floor %.1E)"));
     rem("ADD / REMOVE", num(q.exchange, "%.3f x N per event") + " every " + std::to_string(q.exchangeEvery) + num(q.band, " steps, band %.2f") + num(q.mu, ", mu %.2f"));
     rem("ATOMS ADDED / REMOVED", std::to_string(r.added) + " / " + std::to_string(r.removed));
+    rem("COORDINATION POTENTIAL", q.coordWeight > 0 ? num(q.coordWeight, "%.3f x (") + num(q.coordMin, "%.1f - c)^2 below") + (q.coordMax > 0 ? num(q.coordMax, ", (c - %.1f)^2 above") : std::string("")) : std::string("off"));
     rem("VALENCE", q.valence ? std::to_string(q.valence) + " nearest atoms attract" : std::string("off (plain Lennard-Jones)"));
     rem("FADE-OUT REMOVAL", num(q.fadeShare, "%.3f x N per group") + " over " + std::to_string(q.fadeSteps) + num(q.fadeBias, " steps, bias %.2f") +
         ": removed " + std::to_string(r.faded) + ", faded back " + std::to_string(r.fadeRejected));
