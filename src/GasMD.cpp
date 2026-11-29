@@ -336,6 +336,67 @@ unsigned int GasMD::updateCapture(double strength){
     return size[big];
 }
 
+void GasMD::smoothContacts(std::vector<double> & c){
+    const double r1 = 1.2*d0, r2 = 1.5*d0, r22 = r2*r2;
+    buildCells(rcut);
+    c.assign(n, 0.0);
+    #pragma omp parallel for schedule(dynamic, 64)
+    for (int i = 0; i < (int)n; i++){
+        int cc[3]; double ci = 0.0;
+        for (int k = 0; k < 3; k++) cc[k] = std::min(nc - 1, std::max(0, (int)((x[3*i+k] - origin)/cellSize)));
+        for (int a = std::max(0, cc[0]-1); a <= std::min(nc-1, cc[0]+1); a++)
+        for (int b = std::max(0, cc[1]-1); b <= std::min(nc-1, cc[1]+1); b++)
+        for (int q = std::max(0, cc[2]-1); q <= std::min(nc-1, cc[2]+1); q++)
+            for (int j = head[((size_t)a*nc + b)*nc + q]; j >= 0; j = next[j]){
+                if (j == i) continue;
+                const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2];
+                const double r2v = dx*dx + dy*dy + dz*dz;
+                if (r2v >= r22) continue;
+                const double r = std::sqrt(r2v);
+                ci += wgt[j]*(r <= r1 ? 1.0 : 0.5*(1.0 + std::cos(M_PI*(r - r1)/(r2 - r1))));
+            }
+        c[i] = ci;
+    }
+}
+
+void GasMD::updatePartners(bool redraw, double strength){
+    const unsigned int K = std::min(p.partners, n - 1);
+    fPart.assign(3*(size_t)n, 0.0);
+    if (K == 0 || strength <= 0) return;
+    if (redraw || partnerIdx.size() != (size_t)K*n){
+        partnerIdx.assign((size_t)K*n, 0);
+        std::uniform_real_distribution<double> u01(0.0, 1.0);
+        std::uniform_int_distribution<unsigned int> pick(0, n - 2);
+        std::vector<std::pair<double,int>> d(n);
+        for (unsigned int i = 0; i < n; i++){
+            if (u01(gen) < p.partnerNear){                      // the nearest atoms
+                for (unsigned int j = 0; j < n; j++){
+                    const double dx = x[3*j]-x[3*i], dy = x[3*j+1]-x[3*i+1], dz = x[3*j+2]-x[3*i+2];
+                    d[j] = {j == i ? 1e300 : dx*dx + dy*dy + dz*dz, (int)j};
+                }
+                std::partial_sort(d.begin(), d.begin() + K, d.end());
+                for (unsigned int m = 0; m < K; m++) partnerIdx[(size_t)K*i + m] = d[m].second;
+            } else {                                            // a random set of the gas (with replacement, never itself)
+                for (unsigned int m = 0; m < K; m++){ unsigned int j = pick(gen); if (j >= i) j++; partnerIdx[(size_t)K*i + m] = (int)j; }
+            }
+        }
+    }
+    std::vector<double> c; smoothContacts(c);
+    for (unsigned int i = 0; i < n; i++){
+        const double w = std::max(0.0, 1.0 - c[i]/std::max(1e-9, (double)p.partnerMin));
+        if (w <= 0) continue;
+        double g[3] = {0,0,0};
+        for (unsigned int m = 0; m < K; m++){
+            const int j = partnerIdx[(size_t)K*i + m];
+            const double dx = x[3*j]-x[3*i], dy = x[3*j+1]-x[3*i+1], dz = x[3*j+2]-x[3*i+2];
+            const double r = std::sqrt(dx*dx + dy*dy + dz*dz);
+            if (r < 1e-9) continue;
+            g[0] += dx/r; g[1] += dy/r; g[2] += dz/r;
+        }
+        for (int k = 0; k < 3; k++) fPart[3*i+k] = strength*w*g[k]/K;
+    }
+}
+
 void GasMD::removeDrift(){
     double cv[3] = {0,0,0};
     for (unsigned int i = 0; i < n; i++) for (int k = 0; k < 3; k++) cv[k] += v[3*i+k];
@@ -758,6 +819,7 @@ GasMDResult GasMD::run(){
         fPair.assign(3*(size_t)n, 0.0);
         pairEnergy(&fPair); wallEnergy(&fPair); coordEnergy(&fPair);
         if (fCap.size() == fPair.size()) for (size_t k = 0; k < fPair.size(); k++) fPair[k] += fCap[k];
+        if (fPart.size() == fPair.size()) for (size_t k = 0; k < fPair.size(); k++) fPair[k] += fPart[k];
     };
     unsigned int every = p.dataEvery;                               // data impulse interval (1 in the refinement: the fit is stiffer)
     double kick = (double)every*dt;
@@ -775,6 +837,8 @@ GasMDResult GasMD::run(){
                p.T0, p.T1, p.coolSteps, p.dt, p.friction, p.dataWeight, p.dataEvery, p.scoreFloor);
         printf("        hull %.1f x N x excess^2 at %.2f x Vp (released by %.0f%%)  gravity %.2f  capture %.2f\n",
                p.hullWeight, p.hullRatio, 100*p.hullReleaseBy, p.gravity, p.capture);
+        if (p.partners > 0) printf("        partners %u (nearest %.0f%%, random %.0f%%, redrawn every %u steps)  force %.2f, off at %.1f contacts\n",
+                                   p.partners, 100*p.partnerNear, 100*(1 - p.partnerNear), p.partnerEvery, p.partnerForce, p.partnerMin);
         printf("  REFINE %lu steps, T %.3f -> %.3f  floor %.1E  add/remove %.3f x N every %u steps (band %.2f, mu %.2f)   QUENCH %lu steps\n",
                p.holdSteps, std::max(p.refineT0, p.T1), p.T1, p.refineFloor, p.exchange, p.exchangeEvery, p.band, p.mu, p.quenchSteps);
     }
@@ -912,6 +976,11 @@ GasMDResult GasMD::run(){
         if ((step + 1) % p.captureEvery == 0){
             updateBonds();
             const unsigned int biggest = updateCapture(p.capture > 0 ? (double)p.capture/s : 0.0);
+            if (p.partners > 0){
+                if (cooling) updatePartners((step + 1) % p.partnerEvery < p.captureEvery, (double)p.partnerForce/s);
+                else if (refining && p.partnerRefine > 0) updatePartners((step + 1) % p.partnerEvery < p.captureEvery, (double)p.partnerForce*p.partnerRefine/s);
+                else if (!fPart.empty()){ fPart.clear(); partnerIdx.clear(); }
+            }
             std::vector<int> lb; std::vector<unsigned int> ct;
             if (cooling && hullScale > (double)p.hullRelease){
                 const double f01 = (double)clock(step + 1)/p.coolSteps;
@@ -1060,6 +1129,8 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("COOLING STEPS", std::to_string(q.coolSteps));
     rem("TRANSITION HOLD", r.transT > 0 ? std::to_string(q.transHold) + num(r.transT, " steps at T %.4f") + " (from step " + std::to_string(r.transStep) + " of the cooling" +
         (r.transHigh != r.transLow ? num(r.transHigh, "; pilot log10 S %.2f") + num(r.transLow, " -> %.2f, halfway") : std::string("")) + ")" : std::string("off"));
+    rem("PARTNER ATTRACTION", q.partners > 0 ? std::to_string(q.partners) + num(100*q.partnerNear, " partners (%.0f%% nearest, rest random)") + ", redrawn every " + std::to_string(q.partnerEvery) +
+        num(q.partnerForce, " steps, %.2f well depths / s") + num(q.partnerMin, " x max(0, 1 - c/%.1f)") + (q.partnerRefine > 0 ? num(q.partnerRefine, ", refinement %.2f x") : std::string(", cooling only")) : std::string("off"));
     rem("HULL RESTRAINT", num(q.hullWeight, "%.2f well depths x N x excess^2") + num(q.hullRatio, " at %.2f x Vp"));
     rem("HULL RELEASED AT", r.releasedAt < 0 ? std::string("never") : num(100*r.releasedAt, "%.0f%% of the cooling"));
     rem("REFINEMENT STEPS", std::to_string(q.holdSteps) + num(std::max(q.refineT0, q.T1), ", T %.4f") + num(q.T1, " -> %.4f") + num(q.refineFloor, " (score floor %.1E)"));

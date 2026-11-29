@@ -81,6 +81,16 @@ struct GasMDParams {
     float capture = 2.0f;         // once most atoms are one body, atoms of the other clusters are pulled towards the nearest
                                   // atom of the body with this force (well depths / s); 0: off
     unsigned int captureEvery = 20;    // steps between cluster updates for the capture force
+    // partner attraction (cooling): each atom is pulled with partnerForce (well depths / s) towards `partners` partner
+    // atoms, the mean of the unit vectors to them; the partners are redrawn every partnerEvery steps, for each atom
+    // either its nearest atoms (with probability partnerNear) or a random set of the gas. The pull is discounted
+    // linearly with the atom's smooth contact count c, max(0, 1 - c/partnerMin): satisfied atoms feel none (0: off)
+    unsigned int partners = 0;
+    float partnerForce = 1.0f;
+    float partnerNear = 0.5f;
+    unsigned int partnerEvery = 200;
+    float partnerMin = 6.0f;
+    float partnerRefine = 0.0f;   // in the refinement anneal: partner attraction at this share of partnerForce (0: cooling only)
     // hull phase: the convex hull of the atoms is restrained to hullRatio x Porod volume with
     // hullWeight x N x max(0, V/(hullRatio Vp) - 1)^2 (force on the hull vertices, exact gradient of the volume);
     // released (scaled by hullRelease) once there is one body inside 1.05 x the cap, or at hullReleaseBy of the cooling
@@ -238,6 +248,10 @@ private:
     double wallEnergy(std::vector<double> * forces) const;
     unsigned int clusterLabels(std::vector<int> & label, std::vector<unsigned int> & contacts);
     unsigned int updateCapture(double strength);    // returns the size of the largest cluster
+    std::vector<int> partnerIdx;                     // partners x N partner atoms (cooling)
+    std::vector<double> fPart;                       // partner attraction, held between updates (3N)
+    void smoothContacts(std::vector<double> & c);   // smooth contact count of each atom (as the coordination potential)
+    void updatePartners(bool redraw, double strength);
     double pairEnergyOf(const double * y, int skip) const;   // pair energy of a point with all atoms (brute force)
     void binShare(double d, double w, std::vector<double> & h) const;   // add a distance (weight w) to a smoothed histogram
     unsigned int exchangeMoves(double T, std::vector<double> & h, unsigned int & added, unsigned int & removed);
