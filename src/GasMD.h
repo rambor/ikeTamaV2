@@ -97,6 +97,8 @@ struct GasMDParams {
     float coordWeight = 0.0f;
     float coordMin = 4.0f;
     float coordMax = 0.0f;
+    bool coordDelay = false;      // hold the coordination potential off until the hull restraint is released, then ramp it in
+    unsigned long coordRamp = 2000;    // MD steps of the ramp
     // fade-out removal during the refinement: a group of the most loosely bound atoms (fadeShare x N) fades out of the
     // P(r) and the pair forces over fadeSteps while the body relaxes around it, then is removed with the Metropolis
     // rule on the change of potential energy (minus fadeBias per atom); a rejected group fades back in (0: off)
@@ -181,6 +183,7 @@ private:
     unsigned int nRef = 0;                           // starting atoms: data energy prefactor (fixed when atoms are added or removed)
     double floorNow = 0;                             // score floor in use
     unsigned int lastClusters = 0;
+    double coordNow = 0;                             // coordination potential weight in use
     unsigned long exTried[2] = {0,0}, exNoCandidate[2] = {0,0}, exClash = 0, exBand[2] = {0,0};   // add/remove statistics
     double exSumDE[2] = {0,0};
     double gravityNow = 0;                           // the 1/r attraction constant now (0 in tests)

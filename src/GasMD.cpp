@@ -65,7 +65,7 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
 
     x.assign(3*n, 0.0); v.assign(3*n, 0.0); fPair.assign(3*n, 0.0); fData.assign(3*n, 0.0); fCap.assign(3*n, 0.0);
     coeff.assign(maxbin, 0.0);
-    nRef = n; floorNow = p.scoreFloor;
+    nRef = n; floorNow = p.scoreFloor; coordNow = p.coordWeight;
     wgt.assign(n, 1.0);
 }
 
@@ -346,7 +346,7 @@ void GasMD::removeDrift(){
 
 // ------------------------------------------------------------------------------------------------- coordination
 double GasMD::coordEnergy(std::vector<double> * forces){
-    if (p.coordWeight <= 0) return 0.0;
+    if (coordNow <= 0) return 0.0;
     const double r1 = 1.2*d0, r2 = 1.5*d0, r22 = r2*r2;
     buildCells(rcut);
     std::vector<double> c(n, 0.0);
@@ -376,7 +376,7 @@ double GasMD::coordEnergy(std::vector<double> * forces){
         visit(i, [&](int j, double, double, double, double r){ ci += wgt[j]*sw(r, nullptr); });
         c[i] = ci;
     }
-    const double lo = p.coordMin, hi = p.coordMax, k = p.coordWeight;
+    const double lo = p.coordMin, hi = p.coordMax, k = coordNow;
     std::vector<double> dfdc(n, 0.0);
     double e = 0.0;
     for (unsigned int i = 0; i < n; i++){
@@ -630,6 +630,9 @@ GasMDResult GasMD::run(){
     };
     const double cap = (double)p.hullRatio*pData->getVolume();
     unsigned int added = 0, removed = 0;
+    const bool delayCoord = p.coordDelay && p.coordWeight > 0 && p.hullWeight > 0;
+    long coordFrom = delayCoord ? -1 : 0;                          // step at which the coordination ramp starts (-1: not yet)
+    coordNow = delayCoord ? 0.0 : p.coordWeight;
 
     // fade-out removal (refinement): one group at a time
     std::vector<unsigned int> fadeGroup; int fadeDir = 0; unsigned long fadeT0 = 0; double fadeU0 = 0;
@@ -677,6 +680,10 @@ GasMDResult GasMD::run(){
         }
         const double gam = quench ? (double)p.quenchFriction/s : gamma;
         const double c1 = std::exp(-gam*dt), noise = std::sqrt(1.0 - c1*c1)*std::sqrt(T);
+        if (delayCoord){
+            if (coordFrom < 0 && step == p.coolSteps) coordFrom = (long)step;   // never released: start with the refinement
+            coordNow = coordFrom < 0 ? 0.0 : p.coordWeight*std::min(1.0, (double)((long)step - coordFrom)/std::max(1ul, p.coordRamp));
+        }
         if (step == p.coolSteps){ floorNow = p.refineFloor; hullScale = std::min(hullScale, (double)p.hullRelease);
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] -= 0.5*kick*fData[k];      // close the coarse impulse sequence
             every = 1; kick = dt; computeData(); for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*kick*fData[k]; }
@@ -711,7 +718,7 @@ GasMDResult GasMD::run(){
                 const double f01 = (double)(step + 1)/p.coolSteps;
                 const double V = hullVolume(nullptr);
                 if ((biggest == n && V <= 1.05*cap) || f01 >= p.hullReleaseBy){
-                    hullScale = p.hullRelease; res.releasedAt = f01;
+                    hullScale = p.hullRelease; res.releasedAt = f01; if (coordFrom < 0) coordFrom = (long)step + 1;
                     if (p.verbose) printf("  HULL RELEASED at %.0f%% of the cooling  (one body %s, hull %.2f Vp)\n",
                                           100*f01, biggest == n ? "yes" : "no", V/pData->getVolume());
                 }
@@ -813,7 +820,8 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("REFINEMENT STEPS", std::to_string(q.holdSteps) + num(std::max(q.refineT0, q.T1), ", T %.4f") + num(q.T1, " -> %.4f") + num(q.refineFloor, " (score floor %.1E)"));
     rem("ADD / REMOVE", num(q.exchange, "%.3f x N per event") + " every " + std::to_string(q.exchangeEvery) + num(q.band, " steps, band %.2f") + num(q.mu, ", mu %.2f"));
     rem("ATOMS ADDED / REMOVED", std::to_string(r.added) + " / " + std::to_string(r.removed));
-    rem("COORDINATION POTENTIAL", q.coordWeight > 0 ? num(q.coordWeight, "%.3f x (") + num(q.coordMin, "%.1f - c)^2 below") + (q.coordMax > 0 ? num(q.coordMax, ", (c - %.1f)^2 above") : std::string("")) : std::string("off"));
+    rem("COORDINATION POTENTIAL", q.coordWeight > 0 ? num(q.coordWeight, "%.3f x (") + num(q.coordMin, "%.1f - c)^2 below") + (q.coordMax > 0 ? num(q.coordMax, ", (c - %.1f)^2 above") : std::string("")) +
+        (q.coordDelay ? ", from the hull release over " + std::to_string(q.coordRamp) + " steps" : std::string(", from the start")) : std::string("off"));
     rem("VALENCE", q.valence ? std::to_string(q.valence) + " nearest atoms attract" : std::string("off (plain Lennard-Jones)"));
     rem("FADE-OUT REMOVAL", num(q.fadeShare, "%.3f x N per group") + " over " + std::to_string(q.fadeSteps) + num(q.fadeBias, " steps, bias %.2f") +
         ": removed " + std::to_string(r.faded) + ", faded back " + std::to_string(r.fadeRejected));

@@ -219,6 +219,8 @@ int main(int argc, char** argv) {
             ("gmdCoord", po::value<float>(&gmd.coordWeight)->default_value(gmd.coordWeight), "velocity gas: U-shaped coordination potential weight (well depths): atoms with fewer than gmdCoordMin smooth contacts are pushed to condense (0: off)")
             ("gmdCoordMin", po::value<float>(&gmd.coordMin)->default_value(gmd.coordMin), "velocity gas: coordination potential: penalise fewer contacts than this")
             ("gmdCoordMax", po::value<float>(&gmd.coordMax)->default_value(gmd.coordMax), "velocity gas: coordination potential: penalise more contacts than this (0: no upper wall)")
+            ("gmdCoordDelay", po::bool_switch(&gmd.coordDelay), "velocity gas: hold the coordination potential off until the hull restraint is released, then ramp it in over gmdCoordRamp steps (default: on from the start)")
+            ("gmdCoordRamp", po::value<unsigned long>(&gmd.coordRamp)->default_value(gmd.coordRamp), "velocity gas: MD steps over which the coordination potential is ramped in after the hull release")
             ("gmdValence", po::value<unsigned int>(&gmd.valence)->default_value(gmd.valence), "velocity gas: each atom is attracted only to its this many nearest atoms (its satisfaction group); other pairs only repel (0: plain Lennard-Jones)")
             ("gmdFade", po::value<float>(&gmd.fadeShare)->default_value(gmd.fadeShare), "velocity gas: fade-out removal in the refinement: groups of this share of the loosest atoms fade out over gmdFadeSteps, kept out by the Metropolis rule (0: off)")
             ("gmdFadeSteps", po::value<unsigned int>(&gmd.fadeSteps)->default_value(gmd.fadeSteps), "velocity gas: steps over which a fade-out group fades")
