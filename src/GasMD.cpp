@@ -545,12 +545,75 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
     return accepted;
 }
 
+
+// adaptive-SA relocation: move a loosely bound atom to a free site next to a surface atom, Metropolis at Ts on the total
+// potential energy (pair + coordination + data); h is the smoothed histogram of the current atoms (kept up to date)
+unsigned int GasMD::searchMoves(double Ts, std::vector<double> & h, unsigned int & tried, std::vector<double> * uphill){
+    std::vector<int> label; std::vector<unsigned int> cont;
+    clusterLabels(label, cont);
+    std::uniform_real_distribution<double> uni(0.0, 1.0);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    const unsigned int moves = std::max(1u, (unsigned int)std::lround(p.searchShare*n));
+    const double lambdaN = (double)p.dataWeight*nRef;
+    // candidates to move: the quarter of atoms with the fewest contacts
+    std::vector<std::pair<double,unsigned int>> order;
+    for (unsigned int i = 0; i < n; i++) order.push_back({cont[i] + 0.5*uni(gen), i});
+    std::sort(order.begin(), order.end());
+    const size_t pool = std::max<size_t>(1, n/4);
+    double S = scoreOf(h);
+    double E = pairEnergy(nullptr) + coordEnergy(nullptr);
+    unsigned int accepted = 0;
+    std::vector<double> trial;
+    for (unsigned int m = 0; m < moves; m++){
+        const unsigned int i = order[(size_t)(uni(gen)*pool) % pool].second;
+        const unsigned int a = (unsigned int)(uni(gen)*n) % n;
+        if (a == i || cont[a] > 9) continue;
+        double u[3], len;
+        do { for (double & q : u) q = gauss(gen); len = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]); } while (len < 1e-9);
+        double y[3]; for (int k = 0; k < 3; k++) y[k] = x[3*a+k] + d0*u[k]/len;
+        if (std::sqrt(y[0]*y[0] + y[1]*y[1] + y[2]*y[2]) > wallR) continue;
+        bool clash = false; const double min2 = 0.81*(double)d0*d0;
+        for (unsigned int j = 0; j < n && !clash; j++){
+            if (j == i) continue;
+            const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
+            clash = dx*dx + dy*dy + dz*dz < min2;
+        }
+        if (clash) continue;
+        tried++;
+        trial = h;
+        for (unsigned int j = 0; j < n; j++) if (j != i){
+            const double ox = x[3*i]-x[3*j], oy = x[3*i+1]-x[3*j+1], oz = x[3*i+2]-x[3*j+2];
+            const double nx = y[0]-x[3*j], ny = y[1]-x[3*j+1], nz = y[2]-x[3*j+2];
+            binShare(std::sqrt(ox*ox + oy*oy + oz*oz), -wgt[i]*wgt[j], trial);
+            binShare(std::sqrt(nx*nx + ny*ny + nz*nz),  wgt[i]*wgt[j], trial);
+        }
+        const double S2 = scoreOf(trial);
+        double old[3]; for (int k = 0; k < 3; k++){ old[k] = x[3*i+k]; x[3*i+k] = y[k]; }
+        const double E2 = pairEnergy(nullptr) + coordEnergy(nullptr);
+        const double dE = (E2 - E) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow));
+        if (uphill && dE > 0) uphill->push_back(dE);
+        if (dE <= 0 || uni(gen) < std::exp(-dE/std::max(Ts, 1e-12))){
+            h.swap(trial); S = S2; E = E2; accepted++;
+            for (int k = 0; k < 3; k++) v[3*i+k] = v[3*a+k];          // carry on with the neighbour's velocity
+        } else for (int k = 0; k < 3; k++) x[3*i+k] = old[k];
+    }
+    return accepted;
+}
+
 // ------------------------------------------------------------------------------------------------- run
 GasMDResult GasMD::run(){
     const auto t0 = std::chrono::steady_clock::now();
     std::uniform_real_distribution<double> uni(-1.0, 1.0);
     std::normal_distribution<double> gauss(0.0, 1.0);
 
+    if (!p.start.empty()){                                          // continue from given positions: no gas, no cooling
+        n = (unsigned int)p.start.size(); nRef = n;
+        x.assign(3*(size_t)n, 0.0); v.assign(3*(size_t)n, 0.0); wgt.assign(n, 1.0);
+        fPair.assign(3*(size_t)n, 0.0); fData.assign(3*(size_t)n, 0.0); fCap.assign(3*(size_t)n, 0.0);
+        const double Tv = std::max(p.refineT0, p.T1);
+        for (unsigned int i = 0; i < n; i++) for (int k = 0; k < 3; k++){ x[3*i+k] = p.start[i][k]; v[3*i+k] = std::sqrt(Tv)*gauss(gen); }
+        removeDrift();
+    } else
     // a hot gas in the sphere: random positions at least 0.9 s apart, Maxwell-Boltzmann velocities at T0
     {
         const double minD2 = 0.81*(double)s*s;
@@ -630,6 +693,7 @@ GasMDResult GasMD::run(){
     };
     const double cap = (double)p.hullRatio*pData->getVolume();
     unsigned int added = 0, removed = 0;
+    double Ts = -1.0; unsigned long blockTried = 0, blockAcc = 0;     // adaptive search temperature
     const bool delayCoord = p.coordDelay && p.coordWeight > 0 && p.hullWeight > 0;
     long coordFrom = delayCoord ? -1 : 0;                          // step at which the coordination ramp starts (-1: not yet)
     coordNow = delayCoord ? 0.0 : p.coordWeight;
@@ -729,6 +793,33 @@ GasMDResult GasMD::run(){
             computeData();
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += kick*fData[k];
         }
+        if (refining && p.searchShare > 0 && (step + 1) % p.searchEvery == 0){
+            const double u = (double)(step + 1 - p.coolSteps)/std::max(1ul, p.holdSteps);
+            std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
+            unsigned int tried = 0; std::vector<double> up;
+            if (Ts < 0){                                              // calibrate: median uphill change accepted with the target rate
+                std::vector<double> x0 = x, v0 = v; std::vector<double> h0 = h; unsigned int t0 = 0;
+                const double save = p.searchShare;
+                searchMoves(0.0, h0, t0, &up);                        // downhill only, measures the uphill changes
+                x = x0; v = v0; (void)save;
+                if (!up.empty()){ std::nth_element(up.begin(), up.begin() + up.size()/2, up.end()); Ts = up[up.size()/2]/std::log(1.0/p.searchAccept); }
+                else Ts = std::max(T, 1e-3);
+                up.clear();
+            }
+            const double TsUse = (u <= p.searchHold) ? Ts : Ts*std::pow(1e-3, (u - p.searchHold)/std::max(1e-9, 1.0 - (double)p.searchHold));
+            const unsigned int acc = searchMoves(TsUse, h, tried);
+            res.searchTried += tried; res.searchAccepted += acc;
+            if (u <= p.searchHold && tried > 0){                      // adapt towards the target acceptance
+                blockTried += tried; blockAcc += acc;
+                if (blockTried >= 10){
+                    const double rate = (double)blockAcc/blockTried;
+                    Ts *= std::exp(2.0*(p.searchAccept - rate));
+                    blockTried = 0; blockAcc = 0;
+                }
+                res.searchTemperature = Ts;
+            }
+            if (acc > 0){ updateBonds(); forces(); computeData(); }
+        }
         if (refining && p.exchange > 0 && (step + 1) % p.exchangeEvery == 0){
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
             exchangeMoves(T, h, added, removed);
@@ -762,6 +853,8 @@ GasMDResult GasMD::run(){
     std::vector<unsigned int> keep; for (unsigned int i = 0; i < n; i++) if (label[i] == big) keep.push_back(i);
     double c[3] = {0,0,0}; for (unsigned int i : keep) for (int k = 0; k < 3; k++) c[k] += x[3*i+k];
     for (double & q : c) q /= keep.size();
+    res.allPositions.reserve(n);
+    for (unsigned int i = 0; i < n; i++) res.allPositions.push_back({(float)(x[3*i]-c[0]), (float)(x[3*i+1]-c[1]), (float)(x[3*i+2]-c[2])});
     res.positions.reserve(keep.size());
     for (unsigned int i : keep) res.positions.push_back({(float)(x[3*i]-c[0]), (float)(x[3*i+1]-c[1]), (float)(x[3*i+2]-c[2])});
     res.clusters = cl; res.finalN = (unsigned int)keep.size();
@@ -784,7 +877,8 @@ GasMDResult GasMD::run(){
     res.porodVolume = pData->getVolume(); res.binWidth = binWidth; res.bins = maxbin;
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (p.verbose)
-        printf("  FADE-OUT  removed %u, rejected (faded back in) %u   VALENCE %u\n", res.faded, res.fadeRejected, p.valence);
+        printf("  FADE-OUT  removed %u, rejected (faded back in) %u   VALENCE %u   SEARCH  accepted %lu of %lu (Ts %.3g)\n",
+               res.faded, res.fadeRejected, p.valence, res.searchAccepted, res.searchTried, res.searchTemperature);
     if (p.verbose)
         printf("  GAS MD MODEL  atoms %u of %u (clusters %u; started %u, +%u -%u)  score %.4E  Rg %.2f (data %.2f)  contacts/atom %.2f  hull %.2f Vp  %.0f s\n",
                res.finalN, n, cl, res.startN, res.added, res.removed, res.score, res.rg, res.dataRg, res.contactsPerAtom, res.hullOverPorod, res.seconds);
@@ -825,6 +919,8 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("VALENCE", q.valence ? std::to_string(q.valence) + " nearest atoms attract" : std::string("off (plain Lennard-Jones)"));
     rem("FADE-OUT REMOVAL", num(q.fadeShare, "%.3f x N per group") + " over " + std::to_string(q.fadeSteps) + num(q.fadeBias, " steps, bias %.2f") +
         ": removed " + std::to_string(r.faded) + ", faded back " + std::to_string(r.fadeRejected));
+    rem("SEARCH (ADAPTIVE SA)", q.searchShare > 0 ? num(q.searchShare, "%.3f x N relocations every ") + std::to_string(q.searchEvery) + num(q.searchAccept, " steps, acceptance %.2f") +
+        num(q.searchHold, " for %.2f of the refinement") + ": accepted " + std::to_string(r.searchAccepted) + " of " + std::to_string(r.searchTried) : std::string("off"));
     rem("QUENCH STEPS", std::to_string(q.quenchSteps) + num(q.quenchFriction, " (friction %.2f, T = 0)"));
     rem("TIME STEP", num(q.dt, "%.4f (time unit s sqrt(m/well depth))"));
     rem("FRICTION", num(q.friction, "%.4f per time unit"));

@@ -105,6 +105,16 @@ struct GasMDParams {
     float fadeShare = 0.0f;
     unsigned int fadeSteps = 150;
     float fadeBias = 0.0f;
+    // search during the refinement (adaptive simulated annealing): every searchEvery steps, searchShare x N Metropolis
+    // relocations of loosely bound atoms (fewest contacts) to free sites next to surface atoms, on the change of total
+    // potential energy, at a search temperature adapted to keep the acceptance near searchAccept for the first
+    // searchHold of the refinement, then cooled geometrically to ~0 (0: off)
+    float searchShare = 0.0f;
+    unsigned int searchEvery = 20;
+    float searchAccept = 0.44f;
+    float searchHold = 0.7f;
+    // start from these positions (centred) instead of a gas: no cooling, the run is the refinement and the quench
+    std::vector<std::array<float,3>> start;
     unsigned long quenchSteps = 1000;  // final energy minimisation: damped dynamics at T = 0
     float quenchFriction = 5.0f;
     float maxDataForce = 50.0f;   // cap on the data force on one atom (well depth / s)
@@ -124,9 +134,12 @@ struct GasMDSnapshot {
 
 struct GasMDResult {
     std::vector<std::array<float,3>> positions;   // the model: largest cluster of the final state, centred
+    std::vector<std::array<float,3>> allPositions;   // every atom of the final state, same centring (to continue a run)
     double score = 0;             // ikeTama's P(r) score (hard bins) of the model
     double smoothScore = 0;       // the smoothed score of the final state
     unsigned int startN = 0, finalN = 0, clusters = 0, added = 0, removed = 0, faded = 0, fadeRejected = 0;
+    unsigned long searchTried = 0, searchAccepted = 0;
+    double searchTemperature = 0;               // search temperature at the end of its adaptive stage
     double hullOverPorod = 0, releasedAt = -1;   // hull of the model / Porod volume; cooling fraction at the hull release (-1: never)
     double contactsPerAtom = 0, rg = 0, seconds = 0, d0 = 0, s = 0, wallRadius = 0;
     GasMDParams params;
@@ -194,6 +207,7 @@ private:
     double pairEnergyOf(const double * y, int skip) const;   // pair energy of a point with all atoms (brute force)
     void binShare(double d, double w, std::vector<double> & h) const;   // add a distance (weight w) to a smoothed histogram
     unsigned int exchangeMoves(double T, std::vector<double> & h, unsigned int & added, unsigned int & removed);
+    unsigned int searchMoves(double Ts, std::vector<double> & h, unsigned int & tried, std::vector<double> * uphill = nullptr);
 public:
     double hullVolume(std::vector<double> * grad);            // convex hull volume (and its gradient, added) of the atoms
     double hullEnergy(std::vector<double> * forces, double weight);   // hull restraint energy (and forces, added)

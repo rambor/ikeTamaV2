@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
     float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
     bool useParticleGas = false; unsigned int pgRuns = 1;   // off-lattice particle gas
     bool useGasMD = false, useGasLattice = false; unsigned int gmdRuns = 1, gmdSnapshots = 0; float gmdLatticeFraction = 0.0f;   // velocity gas
-    GasMDParams gmd;
+    GasMDParams gmd; unsigned int gmdTrials = 1; unsigned long gmdTrialCool = 8000;
     ParticleGasParams pg;
     bool useStaged = false; unsigned int stagedRuns = 1, scanSeeds = 2; float stagedFraction = 0.0f, scanSweeps = 5.0f;   // staged gas modelling
     float stRefineSweeps = 20.0f, stShare = 0.3f, stBand = 0.1f, stAddRemove = 0.1f, stHullRatio = 1.3f, stHullWeight = 0.0f, stAccept = 0.3f, stTempDrop = 1.0e-2f; int stPotential = 0;
@@ -221,6 +221,12 @@ int main(int argc, char** argv) {
             ("gmdCoordMax", po::value<float>(&gmd.coordMax)->default_value(gmd.coordMax), "velocity gas: coordination potential: penalise more contacts than this (0: no upper wall)")
             ("gmdCoordDelay", po::bool_switch(&gmd.coordDelay), "velocity gas: hold the coordination potential off until the hull restraint is released, then ramp it in over gmdCoordRamp steps (default: on from the start)")
             ("gmdCoordRamp", po::value<unsigned long>(&gmd.coordRamp)->default_value(gmd.coordRamp), "velocity gas: MD steps over which the coordination potential is ramped in after the hull release")
+            ("gmdTrials", po::value<unsigned int>(&gmdTrials)->default_value(gmdTrials), "velocity gas: condense this many times (short coolings of gmdTrialCool steps, seeds rngSeed, rngSeed+1, ...), keep the best by the fit, then refine it (1: one ordinary run)")
+            ("gmdTrialCool", po::value<unsigned long>(&gmdTrialCool)->default_value(gmdTrialCool), "velocity gas: cooling steps of each trial condensation")
+            ("gmdSearch", po::value<float>(&gmd.searchShare)->default_value(gmd.searchShare), "velocity gas: adaptive simulated annealing in the refinement: relocation attempts per event as a share of the atoms (0: off)")
+            ("gmdSearchEvery", po::value<unsigned int>(&gmd.searchEvery)->default_value(gmd.searchEvery), "velocity gas: MD steps between relocation events")
+            ("gmdSearchAccept", po::value<float>(&gmd.searchAccept)->default_value(gmd.searchAccept), "velocity gas: target acceptance of the relocations while searching")
+            ("gmdSearchHold", po::value<float>(&gmd.searchHold)->default_value(gmd.searchHold), "velocity gas: share of the refinement at the target acceptance before the search temperature is cooled")
             ("gmdValence", po::value<unsigned int>(&gmd.valence)->default_value(gmd.valence), "velocity gas: each atom is attracted only to its this many nearest atoms (its satisfaction group); other pairs only repel (0: plain Lennard-Jones)")
             ("gmdFade", po::value<float>(&gmd.fadeShare)->default_value(gmd.fadeShare), "velocity gas: fade-out removal in the refinement: groups of this share of the loosest atoms fade out over gmdFadeSteps, kept out by the Metropolis rule (0: off)")
             ("gmdFadeSteps", po::value<unsigned int>(&gmd.fadeSteps)->default_value(gmd.fadeSteps), "velocity gas: steps over which a fade-out group fades")
@@ -304,11 +310,34 @@ int main(int argc, char** argv) {
             std::string prfile = datFiles[0];
             for (auto & f : datFiles) if (f.find("_pr") != std::string::npos){ prfile = f; break; }
             const unsigned long base = vm.count("rngSeed") ? rngSeed : (unsigned long)std::chrono::system_clock::now().time_since_epoch().count();
+            unsigned long next = base;
             for (unsigned int k = 0; k < gmdRuns; k++){
                 PofRData data(prfile, false);
-                gmd.seed = base + k; gmd.snapshots = gmdSnapshots;
-                GasMD gas(&data, gmd);
-                GasMDResult res = gas.run();
+                gmd.snapshots = gmdSnapshots;
+                GasMDResult res;
+                if (gmdTrials > 1){
+                    // several short condensations; the best (smoothed P(r) score) is refined
+                    GasMDParams tp = gmd; tp.coolSteps = gmdTrialCool; tp.holdSteps = 0; tp.quenchSteps = 0; tp.snapshots = 0;
+                    std::vector<GasMDResult> trials; size_t best = 0;
+                    for (unsigned int t = 0; t < gmdTrials; t++){
+                        tp.seed = next++;
+                        GasMD trial(&data, tp);
+                        trials.push_back(trial.run());
+                        const std::string tn = prefix + "_gmd_" + std::to_string(k + 1) + "_trial_" + std::to_string(t + 1) + ".pdb";
+                        GasMD::writePDB(trials.back(), tn, "ikeTama --gasMD trial condensation " + std::to_string(t + 1) + " of " + std::to_string(gmdTrials));
+                        printf("  TRIAL %2u  seed %lu  atoms %u (clusters %u)  smoothed score %.4E  score %.4E  hull %.2f Vp\n", t + 1, tp.seed,
+                               trials.back().finalN, trials.back().clusters, trials.back().smoothScore, trials.back().score, trials.back().hullOverPorod);
+                        if (trials.back().smoothScore < trials[best].smoothScore) best = trials.size() - 1;
+                    }
+                    printf("  BEST TRIAL %zu (seed %lu): refining it\n", best + 1, trials[best].params.seed);
+                    GasMDParams rp = gmd; rp.coolSteps = 0; rp.start = trials[best].allPositions; rp.seed = trials[best].params.seed;
+                    GasMD gas(&data, rp);
+                    res = gas.run();
+                } else {
+                    gmd.seed = next++;
+                    GasMD gas(&data, gmd);
+                    res = gas.run();
+                }
                 const std::string name = prefix + "_gmd_" + std::to_string(k + 1) + ".pdb";
                 GasMD::writePDB(res, name, "ikeTama --gasMD run " + std::to_string(k + 1) + " of " + std::to_string(gmdRuns));
                 SASTOOLS_UTILS_H::logger("WROTE", name);
