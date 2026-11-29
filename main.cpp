@@ -228,7 +228,7 @@ int main(int argc, char** argv) {
             ("gmdCoord", po::value<float>(&gmd.coordWeight)->default_value(gmd.coordWeight), "velocity gas: U-shaped coordination potential weight (well depths): atoms with fewer than gmdCoordMin smooth contacts are pushed to condense (0: off)")
             ("gmdCoordMin", po::value<float>(&gmd.coordMin)->default_value(gmd.coordMin), "velocity gas: coordination potential: penalise fewer contacts than this")
             ("gmdCoordMax", po::value<float>(&gmd.coordMax)->default_value(gmd.coordMax), "velocity gas: coordination potential: penalise more contacts than this (0: no upper wall)")
-            ("gmdCoordDelay", po::bool_switch(&gmd.coordDelay), "velocity gas: hold the coordination potential off until the hull restraint is released, then ramp it in over gmdCoordRamp steps (default: on from the start)")
+            ("gmdCoordDelay", po::bool_switch(&gmd.coordDelay), "velocity gas: hold the coordination potential off until the hull restraint is released (no hull: until the refinement), then ramp it in over gmdCoordRamp steps (default: on from the start)")
             ("gmdCoordRamp", po::value<unsigned long>(&gmd.coordRamp)->default_value(gmd.coordRamp), "velocity gas: MD steps over which the coordination potential is ramped in after the hull release")
             ("gmdTrials", po::value<unsigned int>(&gmdTrials)->default_value(gmdTrials), "velocity gas: condense this many times (short coolings of gmdTrialCool steps, seeds rngSeed, rngSeed+1, ...), keep the best by the fit, then refine it (1: one ordinary run)")
             ("gmdTrialCool", po::value<unsigned long>(&gmdTrialCool)->default_value(gmdTrialCool), "velocity gas: cooling steps of each trial condensation")

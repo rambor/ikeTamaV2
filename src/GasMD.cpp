@@ -855,7 +855,7 @@ GasMDResult GasMD::run(){
     const double cap = (double)p.hullRatio*pData->getVolume();
     unsigned int added = 0, removed = 0;
     double Ts = -1.0; unsigned long blockTried = 0, blockAcc = 0;     // adaptive search temperature
-    const bool delayCoord = p.coordDelay && p.coordWeight > 0 && p.hullWeight > 0;
+    const bool delayCoord = p.coordDelay && p.coordWeight > 0;             // no hull: from the start of the refinement
     long coordFrom = delayCoord ? -1 : 0;                          // step at which the coordination ramp starts (-1: not yet)
     coordNow = delayCoord ? 0.0 : p.coordWeight;
 
