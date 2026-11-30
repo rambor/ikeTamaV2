@@ -73,8 +73,8 @@ int main(int argc, char** argv) {
     bool useParticleGas = false; unsigned int pgRuns = 1;   // off-lattice particle gas
     ParticleGasParams pg;
     bool useStaged = false; unsigned int stagedRuns = 1, scanSeeds = 2; float stagedFraction = 0.0f, scanSweeps = 5.0f;   // staged gas modelling
-    float stRefineSweeps = 20.0f, stShare = 0.3f, stBand = 0.1f, stAddRemove = 0.1f, stHullRatio = 1.3f, stHullWeight = 0.0f; int stPotential = 0;
-    bool usePGas = false; float pgasFraction = 0.8f, pgasContact = 1.0f, pgasBody = 20.0f, pgasBalance = 4.5f, pgasLowT = 2.0f, pgasAddRemove = 0.01f, pgasHullRatio = 1.3f, pgasHullKT = 5.0f;   // pseudo-gas model
+    float stRefineSweeps = 20.0f, stShare = 0.3f, stBand = 0.1f, stAddRemove = 0.1f, stHullRatio = 1.3f, stHullWeight = 0.0f, stAccept = 0.3f, stTempDrop = 1.0e-2f; int stPotential = 0;
+    bool usePGas = false; float pgasFraction = 0.8f, pgasContact = 1.0f, pgasBody = 20.0f, pgasBalance = 4.5f, pgasLowT = 2.0f, pgasAddRemove = 0.01f, pgasHullRatio = 1.3f, pgasHullKT = 5.0f, pgasHullRelease = 0.0f, pgasHullReleaseBy = 0.7f;   // pseudo-gas model
     bool useCVX = false; float gasSweeps = 10.0f, gasCondenseSweeps = 10.0f, gasAddRemove = 0.0f; unsigned long rngSeed = 0;   // gas-phase initial model
 
     std::string sym, prefix, maskFile, seedFile, phaseFile, hFile, anchorFile, consFile, fileList, histoFile;
@@ -212,6 +212,8 @@ int main(int argc, char** argv) {
             ("refineBand", po::value<float>(&stBand)->default_value(stBand), "staged: bead count kept within (1 +- band) x the chosen count")
             ("refineHullRatio", po::value<float>(&stHullRatio)->default_value(stHullRatio), "staged: refinement hull restraint above this x Porod volume")
             ("refineHullWeight", po::value<float>(&stHullWeight)->default_value(stHullWeight), "staged: refinement hull restraint weight (0 = no hull term in the refinement)")
+            ("refineAccept", po::value<float>(&stAccept)->default_value(stAccept), "staged: refinement starts where the median uphill move is accepted at this rate (higher = hotter)")
+            ("refineTempDrop", po::value<float>(&stTempDrop)->default_value(stTempDrop), "staged: refinement temperature falls by this factor")
             ("refineAddRemove", po::value<float>(&stAddRemove)->default_value(stAddRemove), "staged: share of refinement moves that add or remove a bead")
             ("pgas", po::bool_switch(&usePGas), "pseudo-gas model: one anneal from a gas of beads whose attraction grows as the temperature falls, then a low-temperature anneal as one body; this is the final model (no initial search, no refinement)")
             ("pgasFraction", po::value<float>(&pgasFraction)->default_value(pgasFraction), "pseudo-gas: starting beads as a fraction of the Porod volume")
@@ -221,6 +223,8 @@ int main(int argc, char** argv) {
             ("pgasLowT", po::value<float>(&pgasLowT)->default_value(pgasLowT), "pseudo-gas: low-temperature anneal moves = pgasLowT x N ln N")
             ("pgasHullRatio", po::value<float>(&pgasHullRatio)->default_value(pgasHullRatio), "pseudo-gas: convex hull restrained to at most this multiple of the Porod volume (BSA crystal: 1.25)")
             ("pgasHullKT", po::value<float>(&pgasHullKT)->default_value(pgasHullKT), "pseudo-gas: hull restraint at the end of cooling, kT x N x (excess fraction)^2 (ramped from 0)")
+            ("pgasHullRelease", po::value<float>(&pgasHullRelease)->default_value(pgasHullRelease), "gas: once condensed (one body, hull near the cap), scale the hull terms by this (0 = remove, 0.01 = 100x weaker, 1 = keep)")
+            ("pgasHullReleaseBy", po::value<float>(&pgasHullReleaseBy)->default_value(pgasHullReleaseBy), "gas: release the hull terms at the latest at this fraction of the cooling")
             ("pgasAddRemove", po::value<float>(&pgasAddRemove)->default_value(pgasAddRemove), "pseudo-gas: share of moves that add or remove a bead")
             ("gasAddRemove", po::value<float>(&gasAddRemove)->default_value(gasAddRemove), "share of gas moves that add or remove a bead (default 0: number of beads fixed by the Porod volume; D_KL alone lets it drift down)")
             ("rngSeed", po::value<unsigned long>(&rngSeed), "random seed (reproducible runs); default: from the clock")
@@ -566,10 +570,12 @@ int main(int argc, char** argv) {
             mainAnneal.refineSweeps = stRefineSweeps; mainAnneal.refineShare = stShare; mainAnneal.refinePotential = stPotential;
             mainAnneal.refineBand = stBand; mainAnneal.refineAddRemove = stAddRemove;
             mainAnneal.refineHullRatio = stHullRatio; mainAnneal.refineHullWeight = stHullWeight;
+            mainAnneal.refineAccept = stAccept; mainAnneal.refineTempDrop = stTempDrop;
             // staged gas modelling: N scan (unless the fraction is given), then gas model + refinement per run
             auto runStaged = [&](PointSetModel & mdl) -> int {
                 mainAnneal.setPseudoGasBalance(pgasBalance); mainAnneal.setPseudoGasPolish(pgasLowT);
                 mainAnneal.setPseudoGasHull(pgasHullRatio, pgasHullKT); mainAnneal.setGasAddRemove(0.0f);
+                mainAnneal.setPseudoGasHullRelease(pgasHullRelease, pgasHullReleaseBy);
                 float frac = stagedFraction; std::string report;
                 if (frac <= 0.0f){
                     std::vector<std::pair<float,double>> curve;
@@ -591,6 +597,7 @@ int main(int argc, char** argv) {
                 mainAnneal.setPseudoGasBalance(pgasBalance);
                 mainAnneal.setPseudoGasPolish(pgasLowT);
                 mainAnneal.setPseudoGasHull(pgasHullRatio, pgasHullKT);
+                mainAnneal.setPseudoGasHullRelease(pgasHullRelease, pgasHullReleaseBy);
             }
             mainAnneal.setGasAddRemove(gasAddRemove);
 

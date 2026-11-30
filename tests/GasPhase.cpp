@@ -160,6 +160,7 @@ TEST(RegressionPseudoGas, hullIsHeldNearTheRestraintOnThePorodVolume){
     BSAModel m; m.anneal.setRandomSeed(2);
     m.anneal.setPseudoGas(5.0f, 0.8f, 1.0f, 20.0f, 1.0e-3f); m.anneal.setPseudoGasPolish(1.0f); m.anneal.setGasAddRemove(0.01f);
     m.anneal.setPseudoGasHull(1.1f, 5.0f);                 // tighter than the default 1.3 so that it binds on BSA
+    m.anneal.setPseudoGasHullRelease(1.0f, 1.0f);          // keep the restraint to the end (default: released after condensation)
     ASSERT_TRUE(m.anneal.createModelPseudoGas(&m.model, &m.data, testfiles::tempPath("pgas_hull")));
     const unsigned int wl = m.model.getStartingWorkingLimit();
     std::vector<unsigned int> idx(m.model.getTotalNumberOfBeadsInUniverse()); m.model.copyStartingModelIntoVector(idx);
@@ -179,4 +180,17 @@ TEST(RegressionPseudoGas, sameSeedSameModel){
     const GasResult a = runPseudoGas(7, 0.01f), b = runPseudoGas(7, 0.01f);
     EXPECT_EQ(a.set, b.set);
     EXPECT_DOUBLE_EQ(a.kl, b.kl);
+}
+
+TEST(RegressionPseudoGas, hullRestraintIsReleasedAfterCondensation){
+    // same tight cap, released (default factor 0): the body condenses as one and the hull may then relax past the cap
+    BSAModel m; m.anneal.setRandomSeed(2);
+    m.anneal.setPseudoGas(5.0f, 0.8f, 1.0f, 20.0f, 1.0e-3f); m.anneal.setPseudoGasPolish(1.0f); m.anneal.setGasAddRemove(0.01f);
+    m.anneal.setPseudoGasHull(1.1f, 5.0f);
+    m.anneal.setPseudoGasHullRelease(0.0f, 0.7f);
+    testing::internal::CaptureStdout();
+    const bool ok = m.anneal.createModelPseudoGas(&m.model, &m.data, testfiles::tempPath("pgas_release"));
+    const std::string out = testing::internal::GetCapturedStdout();
+    EXPECT_TRUE(ok);
+    EXPECT_NE(out.find("HULL RELEASED"), std::string::npos);
 }

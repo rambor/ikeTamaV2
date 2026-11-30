@@ -443,9 +443,13 @@ bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::s
     double mu = kl*share/((1.0 - share)*volume/workingLimit);
     double epsC = 0.0, epsB = 0.0, epsH = 0.0;
     const double hullCap = pgasHullRatio*pData->getVolume();
+    // hull release: once the gas has condensed (one body, hull within 5% of the cap) or at pgasHullReleaseBy of the
+    // cooling, both hull terms (restraint and the mu V/N pressure) are scaled by pgasHullRelease (0 = removed, 1 = kept),
+    // so the hull shapes the condensation and the body can then reshape on the data
+    double hullScale = 1.0; bool released = false;
     auto energyOf = [&](double k, double v, long p, unsigned int c){
         const double x = std::max(0.0, v/hullCap - 1.0);
-        return k + mu*v/(double)workingLimit + epsC*((double)pgasBalance*workingLimit - (double)p) + epsB*(double)(c - 1)
+        return k + hullScale*mu*v/(double)workingLimit + epsC*((double)pgasBalance*workingLimit - (double)p) + epsB*(double)(c - 1)
                + epsH*(double)workingLimit*x*x; };
     double energy = energyOf(kl, volume, pairs, components);
 
@@ -562,7 +566,12 @@ bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::s
     for (unsigned long s = 0; s < steps; s++){
         const double f = (double)s/(double)steps;
         const double T = T0*std::pow(Tend/T0, f);
-        epsC = pgasContactKT*f*T; epsB = pgasBodyKT*f*T; epsH = pgasHullKT*f*T;            // attraction in kT grows as T falls
+        if (!released && pgasHullRelease < 1.0f && ((components == 1 && volume <= 1.05*hullCap) || f >= pgasHullReleaseBy)){
+            released = true; hullScale = pgasHullRelease;
+            printf("  HULL RELEASED at %.0f%% of the cooling (bodies %u, hull %.2f Vp): hull terms x %.3g\n",
+                   100.0*f, components, volume/pData->getVolume(), (double)pgasHullRelease);
+        }
+        epsC = pgasContactKT*f*T; epsB = pgasBodyKT*f*T; epsH = hullScale*pgasHullKT*f*T;   // attraction in kT grows as T falls
         energy = energyOf(kl, volume, pairs, components);
         const float localShare = (float)(gasLocal + (1.0 - gasLocal)*f);
         if (!propose(localShare)) continue;
@@ -601,7 +610,8 @@ bool Anneal::createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::s
     std::copy(binCount.begin(), binCount.end(), binCountBackUp.begin());
     kl = pData->getScore(binCount); volume = hull->currentVolume();
     pairs = 0; for (unsigned int i = 0; i < workingLimit; i++) pairs += occ.contacts(bead_indices[i]); pairs /= 2;
-    epsC = pgasContactKT*Tend; epsB = pgasBodyKT*Tend; epsH = pgasHullKT*Tend;
+    if (!released && pgasHullRelease < 1.0f){ released = true; hullScale = pgasHullRelease; }
+    epsC = pgasContactKT*Tend; epsB = pgasBodyKT*Tend; epsH = hullScale*pgasHullKT*Tend;
     energy = energyOf(kl, volume, pairs, components);
 
     const auto polishSteps = (unsigned long)std::max(20000.0, pgasPolishSweeps*(double)workingLimit*std::log((double)workingLimit));
