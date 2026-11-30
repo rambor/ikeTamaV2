@@ -56,6 +56,7 @@ class PofRData;
 
 struct GasMDParams {
     int kernel = 1;               // model histogram kernel: 1 linear (hat), 2 quadratic B-spline (continuous data force)
+    float minRadiusBins = 0.0f;   // > 0: the pair spacing d0 is at least 2 x this x bin width (a hard radius under the soft one)
     bool rescale = false;         // the pair size follows the number of atoms (solid fills the Porod volume); data weight
                                   // and add/remove band refer to the Porod count fraction x Vp / v (not the start)
     unsigned int atoms = 0;       // number of atoms (0: fraction x Porod count)

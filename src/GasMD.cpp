@@ -74,6 +74,7 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
     d0 = p.atomScale*(float)std::cbrt(std::sqrt(2.0)*vp/n);         // atomScale 1: the close-packed solid of n atoms fills the Porod volume
     if (p.latticeSize) d0 = (float)(2.0*rLattice);                  // the lattice models' bead: radius = bin width x sqrt(3)/6
     if (p.radiusBins > 0) d0 = 2.0f*p.radiusBins*binWidth;          // radius as a share of the bin width (data resolution)
+    if (p.minRadiusBins > 0) d0 = std::max(d0, 2.0f*p.minRadiusBins*binWidth);   // hard floor on the spacing
     s = d0/(float)std::pow(2.0, 1.0/6.0);
     rcut = 2.5f*s;
     wallR = 0.65f*pData->getDmax();                                // the particle fits in a sphere of radius dmax/sqrt(3) at most
@@ -858,6 +859,7 @@ GasMDResult GasMD::run(){
     auto resize = [&](){
         if (!p.rescale) return;
         d0 = p.atomScale*(float)std::cbrt(std::sqrt(2.0)*vpStore/n);
+        if (p.minRadiusBins > 0) d0 = std::max(d0, 2.0f*p.minRadiusBins*binWidth);
         s = d0/(float)std::pow(2.0, 1.0/6.0); rcut = 2.5f*s;
         dt = (double)p.dt*s; gamma = (double)p.friction/s; maxStep = 0.2*s;
     };
@@ -1217,6 +1219,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("ADD/REMOVE MODE", std::string(q.exchangeCool > 0 ? "cooling from " + num(q.exchangeCool, "%.2f") + " and refinement" : "refinement only") +
         (q.exchangeData ? "; judged by data + mu only" : "; judged by data + pair energy + mu") + (q.exchangeAny ? "; any atom removable" : "; removal of atoms with at most 4 contacts") + (q.exchangeConnected ? "; no removal that splits the body" : "") + "; add tries " + std::to_string(q.addTries));
     rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
+    if (q.minRadiusBins > 0) rem("SPACING FLOOR", num(q.minRadiusBins, "d0 at least 2 x %.4f x bin width"));
     rem("SAWTOOTH COOLING", q.sawCycles > 1 ? std::to_string(q.sawCycles) + num(q.sawDecay, " cycles, peak T0 x %.3f^c, each cooled to T1") : std::string("off"));
     if (q.rescale) rem("RESCALED PAIR SIZE", "d0 follows the number of atoms (the solid fills the Porod volume); final d0 " + num(r.d0, "%.3f A") + num(q.fraction, "; data weight and band refer to %.3f x Porod count"));
     rem("PARTNER ATTRACTION", q.partners > 0 ? std::to_string(q.partners) + num(100*q.partnerNear, " partners (%.0f%% nearest, rest random)") + ", redrawn every " + std::to_string(q.partnerEvery) +
