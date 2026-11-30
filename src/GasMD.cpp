@@ -556,16 +556,32 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
         if (!add && n <= lo){ exBand[0]++; continue; }
         if (!add){
             // remove a loosely bound atom (at most 4 contacts)
-            std::vector<unsigned int> loose; for (unsigned int i = 0; i < n; i++) if (cont[i] <= 4) loose.push_back(i);
+            std::vector<unsigned int> loose; for (unsigned int i = 0; i < n; i++) if (p.exchangeAny || cont[i] <= 4) loose.push_back(i);
             if (loose.empty()){ exNoCandidate[0]++; continue; }
             const unsigned int i = loose[(size_t)(uni(gen)*loose.size()) % loose.size()];
+            if (p.exchangeConnected){                                   // keep the body connected: no removal that splits it
+                const double rc2 = (double)p.contactRange*d0*(double)p.contactRange*d0;
+                auto near = [&](unsigned int a2, unsigned int b2){
+                    const double dx = x[3*a2]-x[3*b2], dy = x[3*a2+1]-x[3*b2+1], dz = x[3*a2+2]-x[3*b2+2];
+                    return dx*dx + dy*dy + dz*dz < rc2; };
+                std::vector<unsigned int> nbr, members;
+                for (unsigned int j = 0; j < n; j++) if (j != i && label[j] == label[i]){ members.push_back(j); if (near(i, j)) nbr.push_back(j); }
+                if (nbr.size() >= 2){
+                    std::vector<char> seen(n, 0); std::vector<unsigned int> stack{nbr[0]}; seen[nbr[0]] = 1; size_t reached = 1;
+                    while (!stack.empty()){
+                        const unsigned int c = stack.back(); stack.pop_back();
+                        for (unsigned int j : members) if (!seen[j] && near(c, j)){ seen[j] = 1; reached++; stack.push_back(j); }
+                    }
+                    if (reached < members.size()){ exSplit++; continue; }
+                }
+            }
             trial = h;
             for (unsigned int j = 0; j < n; j++) if (j != i){
                 const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2];
                 binShare(std::sqrt(dx*dx + dy*dy + dz*dz), -wgt[i]*wgt[j], trial);
             }
             const double S2 = scoreOf(trial);
-            const double dE = -pairEnergyOf(&x[3*i], (int)i) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) + p.mu;
+            const double dE = (p.exchangeData ? 0.0 : -pairEnergyOf(&x[3*i], (int)i)) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) + p.mu;
             exSumDE[0] += dE;
             if (dE <= 0 || uni(gen) < std::exp(-dE/std::max(T, 1e-12))){
                 const unsigned int last = n - 1;              // swap with the last atom and shrink
@@ -579,22 +595,26 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
             std::vector<unsigned int> surf; for (unsigned int i = 0; i < n; i++) if (cont[i] <= 8) surf.push_back(i);
             if (surf.empty()){ exNoCandidate[1]++; continue; }
             const unsigned int a = surf[(size_t)(uni(gen)*surf.size()) % surf.size()];
-            double u[3]; double len;
-            do { for (double & q : u) q = gauss(gen); len = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]); } while (len < 1e-9);
-            double y[3]; for (int k = 0; k < 3; k++) y[k] = x[3*a+k] + d0*u[k]/len;
-            bool clash = false; const double min2 = 0.81*(double)d0*d0;
-            for (unsigned int j = 0; j < n && !clash; j++){
-                const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
-                clash = dx*dx + dy*dy + dz*dz < min2;
+            // a free spot at the pair minimum from atom a: up to addTries random directions (1: the original single try)
+            double y[3]; bool clash = true; const double min2 = 0.81*(double)d0*d0;
+            for (unsigned int tr = 0; tr < std::max(1u, p.addTries) && clash; tr++){
+                double u[3]; double len;
+                do { for (double & q : u) q = gauss(gen); len = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]); } while (len < 1e-9);
+                for (int k = 0; k < 3; k++) y[k] = x[3*a+k] + d0*u[k]/len;
+                clash = std::sqrt(y[0]*y[0] + y[1]*y[1] + y[2]*y[2]) > wallR;
+                for (unsigned int j = 0; j < n && !clash; j++){
+                    const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
+                    clash = dx*dx + dy*dy + dz*dz < min2;
+                }
             }
-            if (clash || std::sqrt(y[0]*y[0] + y[1]*y[1] + y[2]*y[2]) > wallR){ exClash++; continue; }
+            if (clash){ exClash++; continue; }
             trial = h;
             for (unsigned int j = 0; j < n; j++){
                 const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
                 binShare(std::sqrt(dx*dx + dy*dy + dz*dz), wgt[j], trial);
             }
             const double S2 = scoreOf(trial);
-            const double dE = pairEnergyOf(y, -1) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) - p.mu;
+            const double dE = (p.exchangeData ? 0.0 : pairEnergyOf(y, -1)) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) - p.mu;
             exSumDE[1] += dE;
             if (dE <= 0 || uni(gen) < std::exp(-dE/std::max(T, 1e-12))){
                 for (int k = 0; k < 3; k++){ x.push_back(y[k]); v.push_back(std::sqrt(T)*gauss(gen)); }
@@ -1036,7 +1056,8 @@ GasMDResult GasMD::run(){
             res.relocTried += tried; res.relocAccepted += acc;
             if (acc > 0){ updateBonds(); forces(); computeData(); }
         }
-        if (refining && !jumpActive && p.exchange > 0 && (step + 1) % p.exchangeEvery == 0){
+        const bool exchangeNow = refining || (cooling && p.exchangeCool > 0 && p.start.empty() && clock(step) >= p.exchangeCool*p.coolSteps);
+        if (exchangeNow && !jumpActive && p.exchange > 0 && (step + 1) % p.exchangeEvery == 0){
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
             exchangeMoves(T, h, added, removed);
             updateBonds(); forces(); computeData();
@@ -1062,8 +1083,8 @@ GasMDResult GasMD::run(){
     if (p.verbose && p.jumpRelax > 0)
         printf("  JUMP-AND-RELAX  kept %lu of %lu (%u atoms, %u relaxation steps)  mean relaxed energy change %+.2f\n", res.jumpAccepted, res.jumpTried, p.jumpAtoms, p.jumpRelax, res.jumpMeanDU);
     if (p.verbose && p.exchange > 0)
-        printf("  ADD/REMOVE  remove: tried %lu, no loose atom %lu, at band %lu, <dE> %.2f   add: tried %lu, no surface atom %lu, clash %lu, at band %lu, <dE> %.2f\n",
-               exTried[0], exNoCandidate[0], exBand[0], exSumDE[0]/std::max(1ul, exTried[0]-exNoCandidate[0]-exBand[0]),
+        printf("  ADD/REMOVE  remove: tried %lu, no loose atom %lu, would split %lu, at band %lu, <dE> %.2f   add: tried %lu, no surface atom %lu, clash %lu, at band %lu, <dE> %.2f\n",
+               exTried[0], exNoCandidate[0], exSplit, exBand[0], exSumDE[0]/std::max(1ul, exTried[0]-exNoCandidate[0]-exSplit-exBand[0]),
                exTried[1], exNoCandidate[1], exClash, exBand[1], exSumDE[1]/std::max(1ul, exTried[1]-exNoCandidate[1]-exClash-exBand[1]));
     res.hullOverPorod = hullVolume(nullptr)/pData->getVolume();
 
@@ -1135,6 +1156,8 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("TRANSITION HOLD", r.transT > 0 ? std::to_string(q.transHold) + num(r.transT, " steps at T %.4f") + " (from step " + std::to_string(r.transStep) + " of the cooling" +
         (r.transHigh != r.transLow ? num(r.transHigh, "; pilot log10 S %.2f") + num(r.transLow, " -> %.2f, halfway") : std::string("")) + ")" : std::string("off"));
     rem("CONTACT COUNT", num(q.coordInner, "full within %.2f d0") + num(q.coordOuter, ", 0 beyond %.2f d0") + (q.coordRelax > 0 ? num(q.coordRelax, "; penalty faded out over the last %.2f of the refinement, off in the quench") : std::string("")));
+    rem("ADD/REMOVE MODE", std::string(q.exchangeCool > 0 ? "cooling from " + num(q.exchangeCool, "%.2f") + " and refinement" : "refinement only") +
+        (q.exchangeData ? "; judged by data + mu only" : "; judged by data + pair energy + mu") + (q.exchangeAny ? "; any atom removable" : "; removal of atoms with at most 4 contacts") + (q.exchangeConnected ? "; no removal that splits the body" : "") + "; add tries " + std::to_string(q.addTries));
     rem("PARTNER ATTRACTION", q.partners > 0 ? std::to_string(q.partners) + num(100*q.partnerNear, " partners (%.0f%% nearest, rest random)") + ", redrawn every " + std::to_string(q.partnerEvery) +
         num(q.partnerForce, " steps, %.2f well depths / s") + num(q.partnerMin, " x max(0, 1 - c/%.1f)") + (q.partnerRefine > 0 ? num(q.partnerRefine, ", refinement %.2f x") : std::string(", cooling only")) : std::string("off"));
     rem("HULL RESTRAINT", num(q.hullWeight, "%.2f well depths x N x excess^2") + num(q.hullRatio, " at %.2f x Vp"));

@@ -110,6 +110,11 @@ struct GasMDParams {
     unsigned int exchangeEvery = 100;  // MD steps between add/remove events
     float band = 0.1f;            // atoms stay within (1 +- band) x the starting number
     float mu = 0.0f;              // chemical potential (well depths): > 0 favours adding atoms
+    float exchangeCool = 0.0f;    // > 0: add/remove also in the cooling, from this share of it on (0: refinement only)
+    bool exchangeData = false;    // add/remove judged by the data term and mu only (no Lennard-Jones binding): the data sets the number
+    bool exchangeConnected = false;   // no removal that would split the atom's body (as the lattice connectivity)
+    unsigned int addTries = 1;    // add move: random directions tried for a free spot next to the chosen surface atom
+    bool exchangeAny = false;     // any atom may be removed (default: atoms with at most 4 contacts)
     // valence-limited attraction: an atom is attracted only to its `valence` nearest atoms (its satisfaction group;
     // an incomplete group reaches out to the Lennard-Jones cutoff); other pairs only repel (0: plain Lennard-Jones)
     unsigned int valence = 0;
@@ -246,7 +251,7 @@ private:
     unsigned int lastClusters = 0;
     double coordNow = 0;                             // coordination potential weight in use
     double relocPair = 0, relocCoord = 0, relocData = 0; long relocN = 0;   // energy changes of proposed relocations/search moves
-    unsigned long exTried[2] = {0,0}, exNoCandidate[2] = {0,0}, exClash = 0, exBand[2] = {0,0};   // add/remove statistics
+    unsigned long exTried[2] = {0,0}, exNoCandidate[2] = {0,0}, exClash = 0, exSplit = 0, exBand[2] = {0,0};   // add/remove statistics
     double exSumDE[2] = {0,0};
     double gravityNow = 0;                           // the 1/r attraction constant now (0 in tests)
 
