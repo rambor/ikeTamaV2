@@ -232,6 +232,7 @@ int main(int argc, char** argv) {
             ("gmdExchangeConnected", po::bool_switch(&gmd.exchangeConnected), "velocity gas: reject removals that would split the atom's body")
             ("gmdAddTries", po::value<unsigned int>(&gmd.addTries)->default_value(gmd.addTries), "velocity gas: add move: random directions tried for a free spot next to the chosen surface atom")
             ("gmdExchangeAny", po::bool_switch(&gmd.exchangeAny), "velocity gas: any atom may be removed (default: atoms with at most 4 contacts)")
+            ("gmdAtoms", po::value<unsigned int>(&gmd.atoms)->default_value(gmd.atoms), "velocity gas: number of atoms (0: gmdFraction x Porod count)")
             ("gmdMu", po::value<float>(&gmd.mu)->default_value(gmd.mu), "velocity gas: chemical potential for add/remove (well depths; > 0 favours adding)")
             ("gmdCoord", po::value<float>(&gmd.coordWeight)->default_value(gmd.coordWeight), "velocity gas: U-shaped coordination potential weight (well depths): atoms with fewer than gmdCoordMin smooth contacts are pushed to condense (0: off)")
             ("gmdCoordMin", po::value<float>(&gmd.coordMin)->default_value(gmd.coordMin), "velocity gas: coordination potential: penalise fewer contacts than this")

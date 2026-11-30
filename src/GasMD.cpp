@@ -48,7 +48,7 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
     const double rl = rLattice*std::sqrt(7.0)/2.0;                  // ikeTama bead volume convention (as --pgas)
     const double vBead = 4.0/3.0*M_PI*rl*rl*rl;
     const double vp = pData->getVolume();
-    n = (unsigned int)std::lround(p.fraction*vp/vBead);
+    n = p.atoms > 0 ? p.atoms : (unsigned int)std::lround(p.fraction*vp/vBead);
     if (vp <= 0 || n < 4) throw std::invalid_argument("GasMD: cannot size the model from the Porod volume");
     d0 = p.atomScale*(float)std::cbrt(std::sqrt(2.0)*vp/n);         // atomScale 1: the close-packed solid of n atoms fills the Porod volume
     if (p.latticeSize) d0 = (float)(2.0*rLattice);                  // the lattice models' bead: radius = bin width x sqrt(3)/6
@@ -1147,7 +1147,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("REAL Rg", num(r.dataRg, "%.3f (Angstroms)"));
     out << "REMARK 265\nREMARK 265  PARAMETERS\n";
     rem("SEED", std::to_string(q.seed));
-    rem("ATOMS", std::to_string(r.startN) + num(q.fraction, " (%.3f x Porod count)"));
+    rem("ATOMS", std::to_string(r.startN) + (q.atoms > 0 ? std::string(" (set directly)") : num(q.fraction, " (%.3f x Porod count)")));
     rem("PAIR MINIMUM d0", num(r.d0, "%.4f (Angstroms)") + (q.radiusBins > 0 ? num(q.radiusBins, ", radius %.4f x bin width") : q.latticeSize ? std::string(", 2 x the lattice bead radius (bin width x sqrt(3)/6)") : num(q.atomScale, ", %.3f x the close-packing spacing for the Porod volume")));
     rem("LENNARD-JONES s", num(r.s, "%.4f (Angstroms), cut at 2.5 s"));
     rem("WALL RADIUS", num(r.wallRadius, "%.2f (Angstroms)"));
