@@ -39,6 +39,26 @@ inline unsigned int hardBin(double d, double invBin, unsigned int maxbin){
     unsigned int b = (r - f <= 1000*FLT_EPSILON) ? (unsigned int)(f > 0 ? f - 1 : 0) : (unsigned int)f;
     return b < maxbin ? b : maxbin - 1;
 }
+
+// spread a distance over the bins: kernel 1, linear (hat) between the two nearest bin centres; kernel 2, quadratic
+// B-spline over the three nearest (continuous gradient). Writes up to 3 bins, weights and d(weight)/dd; returns the count
+inline int spread(double d, double ib, unsigned int maxbin, int kernel, int * bin, double * wt, double * dw){
+    const double u = d*ib - 0.5;
+    auto clampBin = [&](long k){ return (int)std::min<long>((long)maxbin - 1, std::max<long>(0, k)); };
+    if (kernel == 2){
+        const long k = std::lround(u); const double t = u - k;
+        bin[0] = clampBin(k - 1); bin[1] = clampBin(k); bin[2] = clampBin(k + 1);
+        wt[0] = 0.5*(0.5 - t)*(0.5 - t); wt[1] = 0.75 - t*t; wt[2] = 0.5*(0.5 + t)*(0.5 + t);
+        dw[0] = -(0.5 - t)*ib; dw[1] = -2.0*t*ib; dw[2] = (0.5 + t)*ib;
+        return 3;
+    }
+    const long k0 = (long)std::floor(u);
+    if (k0 < 0){ bin[0] = 0; wt[0] = 1.0; dw[0] = 0.0; return 1; }
+    if (k0 + 1 >= (long)maxbin){ bin[0] = (int)maxbin - 1; wt[0] = 1.0; dw[0] = 0.0; return 1; }
+    const double f = u - k0;
+    bin[0] = (int)k0; bin[1] = (int)k0 + 1; wt[0] = 1.0 - f; wt[1] = f; dw[0] = -ib; dw[1] = ib;
+    return 2;
+}
 }
 
 GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(params.seed) {
@@ -63,6 +83,30 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
     target.assign(maxbin, 0.0f);
     const float * w = pData->getWorkingProbabilityPerBin();
     for (unsigned int k = 0; k < maxbin; k++) target[k] = (k < zeroBin) ? w[k] : 0.0f;
+    scoreBins = zeroBin;
+    if (p.kernel == 2){
+        // the model histogram spreads each distance with the B-spline: build the data's histogram the same way, by
+        // integrating its P(r) curve (linear between the points, negatives clipped) against each bin's B-spline weight
+        std::vector<float> t2(maxbin, 0.0f);
+        const unsigned int np = pData->getTotal();
+        double tot = 0.0;
+        for (unsigned int i = 0; i + 1 < np; i++){
+            const double r0 = pData->getXDataAt(i), r1 = pData->getXDataAt(i + 1);
+            const double p0 = std::max(0.0f, pData->getYDataAt(i)), p1 = std::max(0.0f, pData->getYDataAt(i + 1));
+            const int sub = std::max(1, (int)std::ceil((r1 - r0)/0.05));
+            for (int m = 0; m < sub; m++){
+                const double f = (m + 0.5)/sub, r = r0 + f*(r1 - r0), pr = (p0 + f*(p1 - p0))*(r1 - r0)/sub;
+                if (pr <= 0 || r <= 0) continue;
+                int kb[3]; double kw[3], kd[3];
+                const int nk = spread(r, invBin, maxbin, 2, kb, kw, kd);
+                for (int q = 0; q < nk; q++) t2[kb[q]] += (float)(pr*kw[q]);
+                tot += pr;
+            }
+        }
+        if (tot > 0) for (float & t : t2) t /= (float)tot;
+        target.swap(t2);
+        scoreBins = std::min(maxbin, zeroBin + 1);
+    }
 
     x.assign(3*n, 0.0); v.assign(3*n, 0.0); fPair.assign(3*n, 0.0); fData.assign(3*n, 0.0); fCap.assign(3*n, 0.0);
     coeff.assign(maxbin, 0.0);
@@ -200,17 +244,11 @@ void GasMD::histograms(std::vector<double> & smooth, std::vector<unsigned int> *
             for (unsigned int j = i + 1; j < n; j++){
                 const double dx = xi - x[3*j], dy = yi - x[3*j+1], dz = zi - x[3*j+2];
                 const double d = std::sqrt(dx*dx + dy*dy + dz*dz);
-                const double u = d*ib - 0.5;
-                const int k0 = (int)std::floor(u);
                 double g = 0.0;
                 const double w = wgt[i]*wgt[j];
-                if (k0 < 0) hs[0] += w;
-                else if (k0 + 1 >= (int)maxbin) hs[maxbin - 1] += w;
-                else {
-                    const double f = u - k0;
-                    hs[k0] += w*(1.0 - f); hs[k0 + 1] += w*f;
-                    if (a) g = w*((*a)[k0 + 1] - (*a)[k0])*ib;         // dE/dd
-                }
+                int kb[3]; double kw[3], kd[3];
+                const int nk = spread(d, ib, maxbin, p.kernel, kb, kw, kd);
+                for (int q = 0; q < nk; q++){ hs[kb[q]] += w*kw[q]; if (a) g += w*(*a)[kb[q]]*kd[q]; }   // g: dE/dd
                 if (hard) hh[hardBin(d, ib, maxbin)]++;
                 if (forces && G > 0.0){                                  // softened 1/r attraction between all pairs
                     const double q = d*d + soft2, c = G/(q*std::sqrt(q));
@@ -237,7 +275,7 @@ double GasMD::scoreOf(const std::vector<double> & h) const {
     double H = 0.0; for (double c : h) H += c;
     if (H <= 0) return INFINITY;
     double S = 0.0;
-    for (unsigned int k = 0; k < zeroBin && k < maxbin; k++){ const double d = h[k]/H - target[k]; S += d*d; }
+    for (unsigned int k = 0; k < scoreBins && k < maxbin; k++){ const double d = h[k]/H - target[k]; S += d*d; }
     return S*invBin;
 }
 
@@ -245,12 +283,12 @@ double GasMD::scoreOf(const std::vector<double> & h) const {
 void GasMD::coefficients(const std::vector<double> & h, double S, std::vector<double> & a) const {
     double H = 0.0; for (double c : h) H += c;
     double D = 0.0;
-    for (unsigned int k = 0; k < zeroBin && k < maxbin; k++){ const double q = h[k]/H; D += (q - target[k])*q; }
+    for (unsigned int k = 0; k < scoreBins && k < maxbin; k++){ const double q = h[k]/H; D += (q - target[k])*q; }
     const double pre = (double)p.dataWeight*nRef/(S + floorNow)*invBin*2.0/H;
     a.assign(maxbin, 0.0);
     for (unsigned int m = 0; m < maxbin; m++){
         const double q = h[m]/H;
-        a[m] = pre*(((m < zeroBin) ? (q - target[m]) : 0.0) - D);
+        a[m] = pre*(((m < scoreBins) ? (q - target[m]) : 0.0) - D);
     }
 }
 
@@ -530,11 +568,9 @@ double GasMD::pairEnergyOf(const double * y, int skip) const {
 }
 
 void GasMD::binShare(double d, double w, std::vector<double> & h) const {
-    const double u = d*invBin - 0.5;
-    const int k0 = (int)std::floor(u);
-    if (k0 < 0) h[0] += w;
-    else if (k0 + 1 >= (int)maxbin) h[maxbin - 1] += w;
-    else { const double f = u - k0; h[k0] += w*(1.0 - f); h[k0 + 1] += w*f; }
+    int kb[3]; double kw[3], kd[3];
+    const int nk = spread(d, invBin, maxbin, p.kernel, kb, kw, kd);
+    for (int q = 0; q < nk; q++) h[kb[q]] += w*kw[q];
 }
 
 // Metropolis add/remove at temperature T; h is the smoothed histogram of the current atoms (kept up to date)
@@ -1158,6 +1194,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("CONTACT COUNT", num(q.coordInner, "full within %.2f d0") + num(q.coordOuter, ", 0 beyond %.2f d0") + (q.coordRelax > 0 ? num(q.coordRelax, "; penalty faded out over the last %.2f of the refinement, off in the quench") : std::string("")));
     rem("ADD/REMOVE MODE", std::string(q.exchangeCool > 0 ? "cooling from " + num(q.exchangeCool, "%.2f") + " and refinement" : "refinement only") +
         (q.exchangeData ? "; judged by data + mu only" : "; judged by data + pair energy + mu") + (q.exchangeAny ? "; any atom removable" : "; removal of atoms with at most 4 contacts") + (q.exchangeConnected ? "; no removal that splits the body" : "") + "; add tries " + std::to_string(q.addTries));
+    rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
     rem("PARTNER ATTRACTION", q.partners > 0 ? std::to_string(q.partners) + num(100*q.partnerNear, " partners (%.0f%% nearest, rest random)") + ", redrawn every " + std::to_string(q.partnerEvery) +
         num(q.partnerForce, " steps, %.2f well depths / s") + num(q.partnerMin, " x max(0, 1 - c/%.1f)") + (q.partnerRefine > 0 ? num(q.partnerRefine, ", refinement %.2f x") : std::string(", cooling only")) : std::string("off"));
     rem("HULL RESTRAINT", num(q.hullWeight, "%.2f well depths x N x excess^2") + num(q.hullRatio, " at %.2f x Vp"));

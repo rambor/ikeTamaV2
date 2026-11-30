@@ -68,6 +68,28 @@ TEST(GasMDUnit, forcesAreMinusTheEnergyGradients){
     EXPECT_GT(checked, 20);
 }
 
+TEST(GasMDUnit, splineKernelDataForceIsMinusTheDataEnergyGradient){
+    // the B-spline kernel: the data force is the exact gradient, and the smoothed score still tracks the hard one
+    PofRData data(tests::fixture_files("DNA_25bp_v1_pr.dat"), false, false);
+    GasMDParams p = quick(5); p.kernel = 2;
+    GasMD gas(&data, p);
+    std::vector<double> xyz = blob(gas, 0.45*data.getDmax(), 17);
+    gas.setPositions(xyz);
+    std::vector<double> fD(xyz.size(), 0.0);
+    gas.dataEnergy(&fD);
+    const double h = 1e-4; int checked = 0;
+    for (size_t k = 0; k < xyz.size(); k += 7){
+        std::vector<double> y = xyz; y[k] += h; gas.setPositions(y); const double ep = gas.dataEnergy(nullptr);
+        y[k] -= 2*h; gas.setPositions(y); const double em = gas.dataEnergy(nullptr);
+        const double g = -(ep - em)/(2*h);
+        EXPECT_NEAR(fD[k], g, 1e-3*std::max(1.0, std::abs(g))) << "coordinate " << k;
+        checked++;
+    }
+    EXPECT_GT(checked, 20);
+    gas.setPositions(xyz);
+    EXPECT_NEAR(std::log10(gas.smoothScore()), std::log10(gas.hardScore()), 0.5);
+}
+
 TEST(GasMDUnit, hullForceIsMinusTheHullEnergyGradient){
     PofRData data(tests::fixture_files("DNA_25bp_v1_pr.dat"), false, false);
     GasMD gas(&data, quick(5));
