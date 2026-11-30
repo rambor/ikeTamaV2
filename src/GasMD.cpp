@@ -69,7 +69,8 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
     const double vBead = 4.0/3.0*M_PI*rl*rl*rl;
     const double vp = pData->getVolume();
     n = p.atoms > 0 ? p.atoms : (unsigned int)std::lround(p.fraction*vp/vBead);
-    if (vp <= 0 || n < 4) throw std::invalid_argument("GasMD: cannot size the model from the Porod volume");
+    vpStore = vp; nPorod = (unsigned int)std::max(2l, std::lround(p.fraction*vp/vBead));
+    if (vp <= 0 || n < (p.rescale ? 2u : 4u)) throw std::invalid_argument("GasMD: cannot size the model from the Porod volume");
     d0 = p.atomScale*(float)std::cbrt(std::sqrt(2.0)*vp/n);         // atomScale 1: the close-packed solid of n atoms fills the Porod volume
     if (p.latticeSize) d0 = (float)(2.0*rLattice);                  // the lattice models' bead: radius = bin width x sqrt(3)/6
     if (p.radiusBins > 0) d0 = 2.0f*p.radiusBins*binWidth;          // radius as a share of the bin width (data resolution)
@@ -110,7 +111,7 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
 
     x.assign(3*n, 0.0); v.assign(3*n, 0.0); fPair.assign(3*n, 0.0); fData.assign(3*n, 0.0); fCap.assign(3*n, 0.0);
     coeff.assign(maxbin, 0.0);
-    nRef = n; floorNow = p.scoreFloor; coordNow = p.coordWeight;
+    nRef = p.rescale ? nPorod : n; floorNow = p.scoreFloor; coordNow = p.coordWeight;
     wgt.assign(n, 1.0);
 }
 
@@ -579,7 +580,7 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
     clusterLabels(label, cont);
     std::uniform_real_distribution<double> uni(0.0, 1.0);
     std::normal_distribution<double> gauss(0.0, 1.0);
-    const unsigned int lo = (unsigned int)std::ceil((1.0 - p.band)*nRef), hi = (unsigned int)std::floor((1.0 + p.band)*nRef);
+    const unsigned int lo = std::max(2u, (unsigned int)std::ceil((1.0 - p.band)*nRef)), hi = (unsigned int)std::floor((1.0 + p.band)*nRef);
     const unsigned int moves = std::max(1u, (unsigned int)std::lround(p.exchange*n));
     const double lambdaN = (double)p.dataWeight*nRef;
     double S = scoreOf(h);
@@ -839,7 +840,7 @@ GasMDResult GasMD::run(){
         removeDrift();
     }
 
-    const double dt = (double)p.dt*s, gamma = (double)p.friction/s;      // time unit: s (unit mass and well depth)
+    double dt = (double)p.dt*s, gamma = (double)p.friction/s;            // time unit: s (unit mass and well depth)
     // transition hold: the cooling clock stops for holdLen steps once T reaches transT
     unsigned long holdLen = 0, hStart = 0;
     if (p.transHold > 0 && p.transT > 0 && p.coolSteps > 0 && p.start.empty() && p.transT < p.T0 && p.transT > p.T1){
@@ -852,7 +853,14 @@ GasMDResult GasMD::run(){
     const unsigned long total = coolEnd + (p.pilot ? 0ul : p.holdSteps + p.quenchSteps);
     const unsigned long reportEvery = std::max(1ul, total/std::max(1u, p.reports));
     const unsigned long snapEvery = p.snapshots ? std::max(1ul, total/p.snapshots) : 0;
-    const double maxStep = 0.2*s;                                   // guard: no atom moves more than 0.2 s per step
+    double maxStep = 0.2*s;                                         // guard: no atom moves more than 0.2 s per step
+    // rescale: the pair size follows the number of atoms, so the solid always fills the Porod volume
+    auto resize = [&](){
+        if (!p.rescale) return;
+        d0 = p.atomScale*(float)std::cbrt(std::sqrt(2.0)*vpStore/n);
+        s = d0/(float)std::pow(2.0, 1.0/6.0); rcut = 2.5f*s;
+        dt = (double)p.dt*s; gamma = (double)p.friction/s; maxStep = 0.2*s;
+    };
 
     // slow forces, applied as an impulse every dataEvery steps (multiple time stepping): the data force (exact
     // gradient, two passes over the pairs), the long-range attraction and the hull restraint
@@ -1106,7 +1114,9 @@ GasMDResult GasMD::run(){
         const bool exchangeNow = refining || (cooling && p.exchangeCool > 0 && p.start.empty() && clock(step) >= p.exchangeCool*p.coolSteps);
         if (exchangeNow && !jumpActive && p.exchange > 0 && (step + 1) % p.exchangeEvery == 0){
             std::vector<double> h; histograms(h, nullptr, nullptr, nullptr);
+            const unsigned int nBefore = n;
             exchangeMoves(T, h, added, removed);
+            if (n != nBefore) resize();
             updateBonds(); forces(); computeData();
         }
         if ((step + 1) % 100 == 0) removeDrift();
@@ -1125,6 +1135,7 @@ GasMDResult GasMD::run(){
     }
     if (snapEvery) record(total, 0.0);
     res.added = added; res.removed = removed;
+    res.d0 = d0; res.s = s;
     if (holdLen){ res.transT = p.transT; res.transStep = hStart; }
     res.jumpMeanDU = res.jumpTried ? jumpSumDU/res.jumpTried : 0.0;
     if (p.verbose && p.jumpRelax > 0)
@@ -1207,6 +1218,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
         (q.exchangeData ? "; judged by data + mu only" : "; judged by data + pair energy + mu") + (q.exchangeAny ? "; any atom removable" : "; removal of atoms with at most 4 contacts") + (q.exchangeConnected ? "; no removal that splits the body" : "") + "; add tries " + std::to_string(q.addTries));
     rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
     rem("SAWTOOTH COOLING", q.sawCycles > 1 ? std::to_string(q.sawCycles) + num(q.sawDecay, " cycles, peak T0 x %.3f^c, each cooled to T1") : std::string("off"));
+    if (q.rescale) rem("RESCALED PAIR SIZE", "d0 follows the number of atoms (the solid fills the Porod volume); final d0 " + num(r.d0, "%.3f A") + num(q.fraction, "; data weight and band refer to %.3f x Porod count"));
     rem("PARTNER ATTRACTION", q.partners > 0 ? std::to_string(q.partners) + num(100*q.partnerNear, " partners (%.0f%% nearest, rest random)") + ", redrawn every " + std::to_string(q.partnerEvery) +
         num(q.partnerForce, " steps, %.2f well depths / s") + num(q.partnerMin, " x max(0, 1 - c/%.1f)") + (q.partnerRefine > 0 ? num(q.partnerRefine, ", refinement %.2f x") : std::string(", cooling only")) : std::string("off"));
     rem("HULL RESTRAINT", num(q.hullWeight, "%.2f well depths x N x excess^2") + num(q.hullRatio, " at %.2f x Vp"));

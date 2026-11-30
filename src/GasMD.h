@@ -56,6 +56,8 @@ class PofRData;
 
 struct GasMDParams {
     int kernel = 1;               // model histogram kernel: 1 linear (hat), 2 quadratic B-spline (continuous data force)
+    bool rescale = false;         // the pair size follows the number of atoms (solid fills the Porod volume); data weight
+                                  // and add/remove band refer to the Porod count fraction x Vp / v (not the start)
     unsigned int atoms = 0;       // number of atoms (0: fraction x Porod count)
     float fraction = 0.3f;        // atoms = fraction x Porod count (Porod volume / ikeTama bead volume)
     float radiusBins = 0.0f;      // atom radius = radiusBins x bin width (e.g. 0.495: diameter 0.99 bin width); 0: off
@@ -231,7 +233,8 @@ private:
     GasMDParams p;
     std::mt19937 gen;
 
-    unsigned int n = 0, maxbin = 0, zeroBin = 0, scoreBins = 0;   // scoreBins: bins in the score (zeroBin, +1 with the B-spline kernel)
+    unsigned int n = 0, maxbin = 0, zeroBin = 0, scoreBins = 0, nPorod = 0;
+    double vpStore = 0;   // scoreBins: bins in the score (zeroBin, +1 with the B-spline kernel)
     float d0 = 0, s = 0, rcut = 0, wallR = 0, binWidth = 0, invBin = 0;
     std::vector<double> x, v, fPair, fData, fCap;    // 3N each
     std::vector<double> wgt;                         // per-atom weight in the pair forces and P(r) (1; between 0 and 1 while fading)
