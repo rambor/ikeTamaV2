@@ -233,6 +233,8 @@ int main(int argc, char** argv) {
             ("gmdAddTries", po::value<unsigned int>(&gmd.addTries)->default_value(gmd.addTries), "velocity gas: add move: random directions tried for a free spot next to the chosen surface atom")
             ("gmdExchangeAny", po::bool_switch(&gmd.exchangeAny), "velocity gas: any atom may be removed (default: atoms with at most 4 contacts)")
             ("gmdKernel", po::value<int>(&gmd.kernel)->default_value(gmd.kernel), "velocity gas: model histogram kernel: 1 linear between bin centres, 2 quadratic B-spline (no kinks in the data force; the data is blurred to match)")
+            ("gmdSaw", po::value<unsigned int>(&gmd.sawCycles)->default_value(gmd.sawCycles), "velocity gas: sawtooth cooling: number of cycles; each jumps to a lower peak and cools to the final temperature (0: one cooling)")
+            ("gmdSawDecay", po::value<float>(&gmd.sawDecay)->default_value(gmd.sawDecay), "velocity gas: sawtooth: each peak is the previous one times this")
             ("gmdAtoms", po::value<unsigned int>(&gmd.atoms)->default_value(gmd.atoms), "velocity gas: number of atoms (0: gmdFraction x Porod count)")
             ("gmdMu", po::value<float>(&gmd.mu)->default_value(gmd.mu), "velocity gas: chemical potential for add/remove (well depths; > 0 favours adding)")
             ("gmdCoord", po::value<float>(&gmd.coordWeight)->default_value(gmd.coordWeight), "velocity gas: U-shaped coordination potential weight (well depths): atoms with fewer than gmdCoordMin smooth contacts are pushed to condense (0: off)")

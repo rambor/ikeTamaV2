@@ -959,7 +959,18 @@ GasMDResult GasMD::run(){
     for (unsigned long step = 0; step < total; step++){
         const bool cooling = step < coolEnd, refining = !cooling && step < coolEnd + p.holdSteps, quench = !cooling && !refining;
         double T = 0.0;
-        if (cooling) T = p.T0*std::pow((double)p.T1/p.T0, (double)clock(step)/p.coolSteps);
+        if (cooling){
+            if (p.sawCycles > 1){
+                const unsigned long Lc = std::max(1ul, p.coolSteps/p.sawCycles), st = clock(step);
+                const unsigned long c = std::min<unsigned long>(st/Lc, p.sawCycles - 1);
+                const double u = std::min(1.0, (double)(st - c*Lc)/(c == p.sawCycles - 1 ? (double)(p.coolSteps - c*Lc) : (double)Lc));
+                const double Tp = p.T0*std::pow((double)p.sawDecay, (double)c);
+                T = Tp*std::pow((double)p.T1/Tp, u);
+                if (p.verbose && st == c*Lc && c > 0 && (step == 0 || clock(step - 1) != st))
+                    printf("  SAWTOOTH  cycle %lu of %u: reheat to T %.3f (step %lu)\n", c + 1, p.sawCycles, Tp, step);
+            }
+            else T = p.T0*std::pow((double)p.T1/p.T0, (double)clock(step)/p.coolSteps);
+        }
         if (holdLen && step == hStart && p.verbose)
             printf("  TRANSITION HOLD  %lu steps at T %.4f (from step %lu of the cooling)\n", holdLen, T, hStart);
         else if (refining){
@@ -1195,6 +1206,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("ADD/REMOVE MODE", std::string(q.exchangeCool > 0 ? "cooling from " + num(q.exchangeCool, "%.2f") + " and refinement" : "refinement only") +
         (q.exchangeData ? "; judged by data + mu only" : "; judged by data + pair energy + mu") + (q.exchangeAny ? "; any atom removable" : "; removal of atoms with at most 4 contacts") + (q.exchangeConnected ? "; no removal that splits the body" : "") + "; add tries " + std::to_string(q.addTries));
     rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
+    rem("SAWTOOTH COOLING", q.sawCycles > 1 ? std::to_string(q.sawCycles) + num(q.sawDecay, " cycles, peak T0 x %.3f^c, each cooled to T1") : std::string("off"));
     rem("PARTNER ATTRACTION", q.partners > 0 ? std::to_string(q.partners) + num(100*q.partnerNear, " partners (%.0f%% nearest, rest random)") + ", redrawn every " + std::to_string(q.partnerEvery) +
         num(q.partnerForce, " steps, %.2f well depths / s") + num(q.partnerMin, " x max(0, 1 - c/%.1f)") + (q.partnerRefine > 0 ? num(q.partnerRefine, ", refinement %.2f x") : std::string(", cooling only")) : std::string("off"));
     rem("HULL RESTRAINT", num(q.hullWeight, "%.2f well depths x N x excess^2") + num(q.hullRatio, " at %.2f x Vp"));

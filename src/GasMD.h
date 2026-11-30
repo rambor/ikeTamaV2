@@ -70,6 +70,10 @@ struct GasMDParams {
     unsigned long transHold = 0;
     float transT = 0.0f;
     bool pilot = false;           // stop after the cooling (no refinement, no quench): records the score trace
+    // sawtooth cooling: the cooling is split into sawCycles cycles; cycle c jumps to T0 x sawDecay^c and cools to T1
+    // (geometrically), so each reheat is gentler than the last (0 or 1: a single cooling)
+    unsigned int sawCycles = 0;
+    float sawDecay = 0.85f;
     float T0 = 2.0f;              // starting temperature (Lennard-Jones units: well depth = 1)
     float T1 = 0.05f;             // final temperature
     float dataWeight = 1.0f;      // lambda: data energy = lambda x N x ln(S + scoreFloor)
