@@ -57,6 +57,12 @@ class PofRData;
 struct GasMDParams {
     int kernel = 1;               // model histogram kernel: 1 linear (hat), 2 quadratic B-spline (continuous data force)
     float minRadiusBins = 0.0f;   // > 0: the pair spacing d0 is at least 2 x this x bin width (a hard radius under the soft one)
+    unsigned long cullEvery = 0;  // block cull (see run): interval in steps (0: off)
+    float cullFrac = 0.05f, cullFrom = 0.1f, cullUntil = 0.8f, cullTol = 0.1f;
+    unsigned int cullMin = 4;
+    bool cullAnchor = false;      // compare every cull with the fit of the first (full) set, not the last kept one
+    float softEndBins = 0.0f;     // > 0 (well potential): the soft radius shrinks over the cooling from its start to
+                                  // 2 x this x bin width, whatever the number of atoms (0: off)
     bool well = false;            // pair potential: hard core (2 x minRadiusBins x bin width) + flat well out to d0 (soft radius)
     bool rescale = false;
     unsigned int rescaleSteps = 300;  // rescale: the pair size relaxes to its new value over about this many steps (1: at once)
@@ -200,6 +206,7 @@ struct GasMDResult {
     unsigned int bins = 0;
     std::vector<unsigned int> contactHistogram;
     std::vector<GasMDSnapshot> snapshots;
+    unsigned int cullAccepted = 0, cullRejected = 0, culled = 0;
     std::vector<std::array<double,3>> trace;    // cooling: (step, T, smoothed score S) every 20 steps
     double transT = 0, transHigh = 0, transLow = 0;   // transition hold: temperature, log10 S plateaus above and below it
     unsigned long transStep = 0;                // step of the cooling clock at which the hold started
