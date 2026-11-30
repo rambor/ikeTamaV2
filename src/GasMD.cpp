@@ -77,6 +77,11 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
     if (p.minRadiusBins > 0) d0 = std::max(d0, 2.0f*p.minRadiusBins*binWidth);   // hard floor on the spacing
     s = d0/(float)std::pow(2.0, 1.0/6.0);
     rcut = 2.5f*s;
+    if (p.well){
+        if (p.minRadiusBins <= 0) throw std::invalid_argument("GasMD: the well potential needs a hard radius (minRadiusBins)");
+        dHard = 2.0*p.minRadiusBins*binWidth; wTail = 0.5*dHard;
+        d0 = (float)std::max((double)d0, dHard); s = d0/(float)std::pow(2.0, 1.0/6.0); rcut = (float)(d0 + wTail);
+    }
     wallR = 0.65f*pData->getDmax();                                // the particle fits in a sphere of radius dmax/sqrt(3) at most
 
     maxbin = std::max((unsigned int)hardBin(2.0*(wallR + 2.0*d0), invBin, 1u<<30) + 2, (unsigned int)pData->getShannonBins());
@@ -112,7 +117,7 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
 
     x.assign(3*n, 0.0); v.assign(3*n, 0.0); fPair.assign(3*n, 0.0); fData.assign(3*n, 0.0); fCap.assign(3*n, 0.0);
     coeff.assign(maxbin, 0.0);
-    nRef = p.rescale ? nPorod : n; floorNow = p.scoreFloor; coordNow = p.coordWeight;
+    nRef = p.rescale ? nPorod : n; floorNow = p.scoreFloor; muNow = p.mu; coordNow = p.coordWeight;
     wgt.assign(n, 1.0);
 }
 
@@ -136,6 +141,22 @@ void GasMD::buildCells(float size){
     }
 }
 
+// well potential: hard core (WCA) inside dh, a flat well of depth 1 out to the soft radius d0, and a half-cosine
+// rise to zero over wTail. Returns U(r); g = -dU/dr / r
+inline double wellU(double r2, double dh, double ds, double wT, double & g){
+    const double r = std::sqrt(r2);
+    if (r < dh){
+        const double sh2 = dh*dh/std::pow(2.0, 1.0/3.0), sr2 = sh2/r2, sr6 = sr2*sr2*sr2;
+        g = 24.0*(2.0*sr6*sr6 - sr6)/r2; return 4.0*(sr6*sr6 - sr6);   // WCA minimum -1 at dh: continuous with the well
+    }
+    if (r <= ds){ g = 0.0; return -1.0; }
+    if (r < ds + wT){
+        const double t = M_PI*(r - ds)/wT;
+        g = -0.5*M_PI/wT*std::sin(t)/r; return -0.5*(1.0 + std::cos(t));
+    }
+    g = 0.0; return 0.0;
+}
+
 // Lennard-Jones, shifted to zero at the cutoff
 double GasMD::pairEnergy(std::vector<double> * forces){
     buildCells(rcut);
@@ -157,6 +178,10 @@ double GasMD::pairEnergy(std::vector<double> * forces){
                 const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2];
                 const double r2 = dx*dx + dy*dy + dz*dz;
                 if (r2 >= rc2) continue;
+                if (p.well){
+                    double gw; const double u = wellU(r2, dHard, d0, wTail, gw), w = wgt[i]*wgt[j];
+                    e += 0.5*w*u; fx += w*gw*dx; fy += w*gw*dy; fz += w*gw*dz; continue;
+                }
                 const bool attract = !val || bonded(i, j) || bonded(j, i);
                 if (!attract && r2 >= rmin2) continue;               // outside the group: repulsion only (WCA)
                 const double sr2 = s2/r2, sr6 = sr2*sr2*sr2, w = wgt[i]*wgt[j];
@@ -286,7 +311,7 @@ void GasMD::coefficients(const std::vector<double> & h, double S, std::vector<do
     double H = 0.0; for (double c : h) H += c;
     double D = 0.0;
     for (unsigned int k = 0; k < scoreBins && k < maxbin; k++){ const double q = h[k]/H; D += (q - target[k])*q; }
-    const double pre = (double)p.dataWeight*nRef/(S + floorNow)*invBin*2.0/H;
+    const double pre = (double)p.dataWeight*(p.rescale ? n : nRef)/(S + floorNow)*invBin*2.0/H;   // rescale: the force scales with the atoms present
     a.assign(maxbin, 0.0);
     for (unsigned int m = 0; m < maxbin; m++){
         const double q = h[m]/H;
@@ -311,7 +336,7 @@ double GasMD::dataEnergy(std::vector<double> * forces){
         std::vector<double> tmp;
         histograms(tmp, nullptr, forces, &a);
     }
-    return (double)p.dataWeight*nRef*std::log(S + floorNow);
+    return (double)p.dataWeight*(p.rescale ? n : nRef)*std::log(S + floorNow);
 }
 
 // ------------------------------------------------------------------------------------------------- analysis
@@ -563,6 +588,7 @@ double GasMD::pairEnergyOf(const double * y, int skip) const {
         const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
         const double r2 = dx*dx + dy*dy + dz*dz;
         if (r2 >= rc2) continue;
+        if (p.well){ double gw; e += wellU(r2, dHard, d0, wTail, gw); continue; }
         const double sr6 = std::pow(s2/r2, 3);
         e += 4.0*(sr6*sr6 - sr6) - shift;
     }
@@ -619,7 +645,7 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
                 binShare(std::sqrt(dx*dx + dy*dy + dz*dz), -wgt[i]*wgt[j], trial);
             }
             const double S2 = scoreOf(trial);
-            const double dE = (p.exchangeData ? 0.0 : -pairEnergyOf(&x[3*i], (int)i)) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) + p.mu;
+            const double dE = (p.exchangeData ? 0.0 : -pairEnergyOf(&x[3*i], (int)i)) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) + muNow;
             exSumDE[0] += dE;
             if (dE <= 0 || uni(gen) < std::exp(-dE/std::max(T, 1e-12))){
                 const unsigned int last = n - 1;              // swap with the last atom and shrink
@@ -630,7 +656,7 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
             }
         } else {
             // add next to a surface atom (at most 8 contacts), at the pair minimum distance in a random direction
-            std::vector<unsigned int> surf; for (unsigned int i = 0; i < n; i++) if (cont[i] <= 8) surf.push_back(i);
+            std::vector<unsigned int> surf; for (unsigned int i = 0; i < n; i++) if (p.addInside || cont[i] <= 8) surf.push_back(i);
             if (surf.empty()){ exNoCandidate[1]++; continue; }
             const unsigned int a = surf[(size_t)(uni(gen)*surf.size()) % surf.size()];
             // a free spot at the pair minimum from atom a: up to addTries random directions (1: the original single try)
@@ -638,11 +664,14 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
             for (unsigned int tr = 0; tr < std::max(1u, p.addTries) && clash; tr++){
                 double u[3]; double len;
                 do { for (double & q : u) q = gauss(gen); len = std::sqrt(u[0]*u[0] + u[1]*u[1] + u[2]*u[2]); } while (len < 1e-9);
-                for (int k = 0; k < 3; k++) y[k] = x[3*a+k] + d0*u[k]/len;
+                // well potential: anywhere between the hard diameter and the soft radius from atom a, clear of the cores
+                const double dist = p.well ? dHard + uni(gen)*std::max(0.0, (double)d0 - dHard) : (double)d0;
+                const double lim2 = p.well ? dHard*dHard : min2;
+                for (int k = 0; k < 3; k++) y[k] = x[3*a+k] + dist*u[k]/len;
                 clash = std::sqrt(y[0]*y[0] + y[1]*y[1] + y[2]*y[2]) > wallR;
                 for (unsigned int j = 0; j < n && !clash; j++){
                     const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2];
-                    clash = dx*dx + dy*dy + dz*dz < min2;
+                    clash = dx*dx + dy*dy + dz*dz < lim2;
                 }
             }
             if (clash){ exClash++; continue; }
@@ -652,7 +681,7 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
                 binShare(std::sqrt(dx*dx + dy*dy + dz*dz), wgt[j], trial);
             }
             const double S2 = scoreOf(trial);
-            const double dE = (p.exchangeData ? 0.0 : pairEnergyOf(y, -1)) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) - p.mu;
+            const double dE = (p.exchangeData ? 0.0 : pairEnergyOf(y, -1)) + lambdaN*(std::log(S2 + floorNow) - std::log(S + floorNow)) - muNow;
             exSumDE[1] += dE;
             if (dE <= 0 || uni(gen) < std::exp(-dE/std::max(T, 1e-12))){
                 for (int k = 0; k < 3; k++){ x.push_back(y[k]); v.push_back(std::sqrt(T)*gauss(gen)); }
@@ -841,7 +870,8 @@ GasMDResult GasMD::run(){
         removeDrift();
     }
 
-    double dt = (double)p.dt*s, gamma = (double)p.friction/s;            // time unit: s (unit mass and well depth)
+    const double tu0 = p.well ? dHard/std::pow(2.0, 1.0/6.0) : (double)s;
+    double dt = (double)p.dt*tu0, gamma = (double)p.friction/tu0;        // time unit: s (unit mass and well depth); well: the hard core
     // transition hold: the cooling clock stops for holdLen steps once T reaches transT
     unsigned long holdLen = 0, hStart = 0;
     if (p.transHold > 0 && p.transT > 0 && p.coolSteps > 0 && p.start.empty() && p.transT < p.T0 && p.transT > p.T1){
@@ -854,14 +884,19 @@ GasMDResult GasMD::run(){
     const unsigned long total = coolEnd + (p.pilot ? 0ul : p.holdSteps + p.quenchSteps);
     const unsigned long reportEvery = std::max(1ul, total/std::max(1u, p.reports));
     const unsigned long snapEvery = p.snapshots ? std::max(1ul, total/p.snapshots) : 0;
-    double maxStep = 0.2*s;                                         // guard: no atom moves more than 0.2 s per step
+    double maxStep = 0.2*tu0;                                       // guard: no atom moves more than 0.2 s per step
     // rescale: the pair size follows the number of atoms, so the solid always fills the Porod volume
-    auto resize = [&](){
+    double d0Target = d0;
+    auto setSize = [&](double d){
+        d0 = (float)d; s = d0/(float)std::pow(2.0, 1.0/6.0); rcut = p.well ? (float)(d0 + wTail) : 2.5f*s;
+        const double tu = p.well ? dHard/std::pow(2.0, 1.0/6.0) : (double)s;      // time unit: the stiff part of the potential
+        dt = (double)p.dt*tu; gamma = (double)p.friction/tu; maxStep = 0.2*tu;
+    };
+    auto resize = [&](){                                             // new target; the size relaxes to it over rescaleSteps
         if (!p.rescale) return;
-        d0 = p.atomScale*(float)std::cbrt(std::sqrt(2.0)*vpStore/n);
-        if (p.minRadiusBins > 0) d0 = std::max(d0, 2.0f*p.minRadiusBins*binWidth);
-        s = d0/(float)std::pow(2.0, 1.0/6.0); rcut = 2.5f*s;
-        dt = (double)p.dt*s; gamma = (double)p.friction/s; maxStep = 0.2*s;
+        d0Target = p.atomScale*std::cbrt(std::sqrt(2.0)*vpStore/n);
+        if (p.minRadiusBins > 0) d0Target = std::max(d0Target, 2.0*p.minRadiusBins*binWidth);
+        if (p.rescaleSteps <= 1) setSize(d0Target);
     };
 
     // slow forces, applied as an impulse every dataEvery steps (multiple time stepping): the data force (exact
@@ -967,6 +1002,10 @@ GasMDResult GasMD::run(){
     };
 
     for (unsigned long step = 0; step < total; step++){
+        if (p.rescale && p.rescaleSteps > 1 && std::abs(d0 - d0Target) > 1e-4*d0Target)
+            setSize(d0 + (d0Target - d0)/p.rescaleSteps);
+        // chemical potential: fades linearly from muStart to mu over the cooling (muStart = mu: constant)
+        muNow = (p.muStart > -1e8f && step < coolEnd) ? p.mu + (p.muStart - p.mu)*std::max(0.0, 1.0 - (double)clock(step)/p.coolSteps) : p.mu;
         const bool cooling = step < coolEnd, refining = !cooling && step < coolEnd + p.holdSteps, quench = !cooling && !refining;
         double T = 0.0;
         if (cooling){
@@ -1219,6 +1258,8 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("ADD/REMOVE MODE", std::string(q.exchangeCool > 0 ? "cooling from " + num(q.exchangeCool, "%.2f") + " and refinement" : "refinement only") +
         (q.exchangeData ? "; judged by data + mu only" : "; judged by data + pair energy + mu") + (q.exchangeAny ? "; any atom removable" : "; removal of atoms with at most 4 contacts") + (q.exchangeConnected ? "; no removal that splits the body" : "") + "; add tries " + std::to_string(q.addTries));
     rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
+    if (q.rescale) rem("GROWTH", "spacing relaxes over " + std::to_string(q.rescaleSteps) + " steps; adds next to " + (q.addInside ? std::string("any atom") : std::string("surface atoms")) + (q.muStart > -1e8f ? num(q.muStart, "; mu fades from %.2f") + num(q.mu, " to %.2f over the cooling") : std::string("")));
+    if (q.well) rem("PAIR POTENTIAL", "well: hard core at 2 x hard radius, flat well (depth 1) out to the soft radius d0, half-cosine to 0 over half the hard diameter");
     if (q.minRadiusBins > 0) rem("SPACING FLOOR", num(q.minRadiusBins, "d0 at least 2 x %.4f x bin width"));
     rem("SAWTOOTH COOLING", q.sawCycles > 1 ? std::to_string(q.sawCycles) + num(q.sawDecay, " cycles, peak T0 x %.3f^c, each cooled to T1") : std::string("off"));
     if (q.rescale) rem("RESCALED PAIR SIZE", "d0 follows the number of atoms (the solid fills the Porod volume); final d0 " + num(r.d0, "%.3f A") + num(q.fraction, "; data weight and band refer to %.3f x Porod count"));

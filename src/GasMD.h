@@ -57,7 +57,11 @@ class PofRData;
 struct GasMDParams {
     int kernel = 1;               // model histogram kernel: 1 linear (hat), 2 quadratic B-spline (continuous data force)
     float minRadiusBins = 0.0f;   // > 0: the pair spacing d0 is at least 2 x this x bin width (a hard radius under the soft one)
-    bool rescale = false;         // the pair size follows the number of atoms (solid fills the Porod volume); data weight
+    bool well = false;            // pair potential: hard core (2 x minRadiusBins x bin width) + flat well out to d0 (soft radius)
+    bool rescale = false;
+    unsigned int rescaleSteps = 300;  // rescale: the pair size relaxes to its new value over about this many steps (1: at once)
+    bool addInside = false;       // add moves may start from any atom (default: atoms with at most 8 contacts)
+    float muStart = -1e9f;        // > -1e8: mu fades linearly from muStart to mu over the cooling         // the pair size follows the number of atoms (solid fills the Porod volume); data weight
                                   // and add/remove band refer to the Porod count fraction x Vp / v (not the start)
     unsigned int atoms = 0;       // number of atoms (0: fraction x Porod count)
     float fraction = 0.3f;        // atoms = fraction x Porod count (Porod volume / ikeTama bead volume)
@@ -235,6 +239,7 @@ private:
     std::mt19937 gen;
 
     unsigned int n = 0, maxbin = 0, zeroBin = 0, scoreBins = 0, nPorod = 0;
+    double muNow = 0, dHard = 0, wTail = 0;
     double vpStore = 0;   // scoreBins: bins in the score (zeroBin, +1 with the B-spline kernel)
     float d0 = 0, s = 0, rcut = 0, wallR = 0, binWidth = 0, invBin = 0;
     std::vector<double> x, v, fPair, fData, fCap;    // 3N each
