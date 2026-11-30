@@ -1014,7 +1014,9 @@ GasMDResult GasMD::run(){
         const double avg = lnCnt ? lnSum/lnCnt : 0.0; lnSum = 0.0; lnCnt = 0;
         bool changed = false;
         if (cullPending){
-            if (avg - sBefore > p.cullTol){                       // worse: restore
+            bool split = false;
+            if (p.cullConnected){ std::vector<int> lab; std::vector<unsigned int> ct; split = clusterLabels(lab, ct) > 1; }
+            if (split || avg - sBefore > p.cullTol){              // worse, or the body came apart: restore
                 x = cX; v = cV; wgt = cW; n = cN; d0Target = cD0T; setSize(cD0);
                 res.cullRejected++; removed -= cK; changed = true;
             } else { if (!p.cullAnchor) sBefore = avg; res.cullAccepted++; res.culled += cK; }   // anchor: keep the reference of the full set
@@ -1309,7 +1311,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
         (q.exchangeData ? "; judged by data + mu only" : "; judged by data + pair energy + mu") + (q.exchangeAny ? "; any atom removable" : "; removal of atoms with at most 4 contacts") + (q.exchangeConnected ? "; no removal that splits the body" : "") + "; add tries " + std::to_string(q.addTries));
     rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
     if (q.rescale) rem("GROWTH", "spacing relaxes over " + std::to_string(q.rescaleSteps) + " steps; adds next to " + (q.addInside ? std::string("any atom") : std::string("surface atoms")) + (q.muStart > -1e8f ? num(q.muStart, "; mu fades from %.2f") + num(q.mu, " to %.2f over the cooling") : std::string("")));
-    if (q.cullEvery) rem("BLOCK CULL", num(100*q.cullFrac, "%.1f%% of the atoms every ") + std::to_string(q.cullEvery) + num(q.cullFrom, " steps from %.2f") + num(q.cullUntil, " to %.2f of the cooling") + num(q.cullTol, ", kept if log S rises by at most %.2f") + (q.cullAnchor ? " over the first (full) fit" : " over the last kept fit") + "; accepted " + std::to_string(r.cullAccepted) + ", rejected " + std::to_string(r.cullRejected));
+    if (q.cullEvery) rem("BLOCK CULL", num(100*q.cullFrac, "%.1f%% of the atoms every ") + std::to_string(q.cullEvery) + num(q.cullFrom, " steps from %.2f") + num(q.cullUntil, " to %.2f of the cooling") + num(q.cullTol, ", kept if log S rises by at most %.2f") + (q.cullAnchor ? " over the first (full) fit" : " over the last kept fit") + (q.cullConnected ? " and the body stays in one piece" : "") + "; accepted " + std::to_string(r.cullAccepted) + ", rejected " + std::to_string(r.cullRejected));
     if (q.softEndBins > 0) rem("SOFT RADIUS SCHEDULE", num(2.0*q.softEndBins, "shrinks geometrically over the cooling to %.3f x bin width") + num(r.d0, " (final %.3f A)"));
     if (q.well) rem("PAIR POTENTIAL", "well: hard core at 2 x hard radius, flat well (depth 1) out to the soft radius d0, half-cosine to 0 over half the hard diameter");
     if (q.minRadiusBins > 0) rem("SPACING FLOOR", num(q.minRadiusBins, "d0 at least 2 x %.4f x bin width"));

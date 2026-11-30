@@ -70,7 +70,8 @@ int main(int argc, char** argv) {
     unsigned int multiple = 37, trials=21371;
 
     unsigned int totalModels=1, totalPhasesForSeeded=1, neighborContactMin=4;
-    float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
+    float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;
+    float cemapLambda = -1.0f;   // --cemapLambda: a single densrefine prior weight (< 0: the ladder)   // densrefine mass-constrained map (--cemap --mass)
     bool useParticleGas = false; unsigned int pgRuns = 1;   // off-lattice particle gas
     bool useGasMD = false, useGasLattice = false; unsigned int gmdRuns = 1, gmdSnapshots = 0; float gmdLatticeFraction = 0.0f;   // velocity gas
     GasMDParams gmd; unsigned int gmdTrials = 1; unsigned long gmdTrialCool = 8000;
@@ -184,6 +185,7 @@ int main(int argc, char** argv) {
             ("list", po::value<std::string>(&fileList), "List of files to make estimated map")
             ("KDEmap", po::bool_switch(&kdemap), "List of files to make estimated map")
             ("cemap", po::bool_switch(&cemap), "CROSS-ENTROPY MAP from list of aligned models")
+            ("cemapLambda", po::value<float>(&cemapLambda)->default_value(cemapLambda), "with --cemap: use this single prior weight lambda instead of the ladder and its choice (< 0: ladder)")
             ("makeSeed", po::bool_switch(&makeSeed), "create seed model from list of aligned models")
             ("useUnSmoothed", po::bool_switch(&useUnSmoothed), "Fit the unsmoothed I(q) (default: smoothed working set)")
             ("toppercent", po::value<float>(&toppercent), "TOP PERCENT of trials to select per round for CE optimization")
@@ -245,6 +247,7 @@ int main(int argc, char** argv) {
             ("gmdCullUntil", po::value<float>(&gmd.cullUntil)->default_value(gmd.cullUntil), "velocity gas: block cull: last share of the cooling with culls")
             ("gmdCullTol", po::value<float>(&gmd.cullTol)->default_value(gmd.cullTol), "velocity gas: block cull: largest accepted rise of log S (averaged over the second half of the interval)")
             ("gmdCullAnchor", po::bool_switch(&gmd.cullAnchor), "velocity gas: block cull: compare with the fit of the first (full) set instead of the last kept one")
+            ("gmdCullConnected", po::bool_switch(&gmd.cullConnected), "velocity gas: block cull: also restore when the body has come apart")
             ("gmdSoftEnd", po::value<float>(&gmd.softEndBins)->default_value(gmd.softEndBins), "velocity gas (well): the soft radius shrinks over the cooling to 2 x this x bin width (0: off)")
             ("gmdWell", po::bool_switch(&gmd.well), "velocity gas: pair potential with a hard core (gmdMinRadiusBins) and a flat attractive well out to the soft radius (from the Porod volume and N)")
             ("gmdRescale", po::bool_switch(&gmd.rescale), "velocity gas: the pair size follows the number of atoms (always filling the Porod volume) as add/remove change it; data weight and band refer to gmdFraction x Porod count")
@@ -507,6 +510,7 @@ int main(int argc, char** argv) {
             if (options.massKDa <= 0) throw std::invalid_argument("  ERROR => cemap needs VOLUME in the P(r) file for the mass");
             logger("MASS FROM POROD VOLUME (kDa)", formatNumber((float)options.massKDa, 1));
             options.spacing = 0;   // take 2 x EDGE RADIUS of the aligned set
+            if (cemapLambda >= 0){ options.lambdas = {(double)cemapLambda}; logger("DENSREFINE LAMBDA (fixed)", formatNumber(cemapLambda, 1)); }
 
             DensityMapper dm(maskFile);
             const densrefine::LambdaResult volumeResult = dm.refineModelDensity(iofqToFit, &prdata, options, "refined_density");

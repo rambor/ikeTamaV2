@@ -60,7 +60,8 @@ struct GasMDParams {
     unsigned long cullEvery = 0;  // block cull (see run): interval in steps (0: off)
     float cullFrac = 0.05f, cullFrom = 0.1f, cullUntil = 0.8f, cullTol = 0.1f;
     unsigned int cullMin = 4;
-    bool cullAnchor = false;      // compare every cull with the fit of the first (full) set, not the last kept one
+    bool cullAnchor = false;
+    bool cullConnected = false;   // also restore when the body is in more than one piece after re-equilibration      // compare every cull with the fit of the first (full) set, not the last kept one
     float softEndBins = 0.0f;     // > 0 (well potential): the soft radius shrinks over the cooling from its start to
                                   // 2 x this x bin width, whatever the number of atoms (0: off)
     bool well = false;            // pair potential: hard core (2 x minRadiusBins x bin width) + flat well out to d0 (soft radius)
