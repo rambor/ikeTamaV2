@@ -64,6 +64,10 @@ struct GasMDParams {
                                      // (0.495: diameter 0.99 bin width), i.e. at nTarget = sqrt(2) Vp (atomScale / (2 r bw))^3
                                      // atoms; with cull and atoms = 0 the run starts from cullStart x nTarget (0: no cap)
     float cullStart = 1.75f;
+    bool regrow = false;          // at the cap (or with no room to cull): each cull puts the same number of new atoms back, one
+                                  // pair spacing from random atoms where there is room (mostly the surface); kept if log S
+                                  // (averaged as for the cull) is no worse than regrowTol above the last kept state
+    float regrowTol = 0.0f;
     // resolution ladder (GasMD::ladder): the P(r) is first fitted with ladderStart Shannon channels (bin width Dmax /
     // channels, beads 0.99 bin width across), then the channels grow by ladderStep up to the data's own; each level
     // starts from the last level's model, filled up with new beads to ladderGrow x its cap, warmed to ladderT0 and
@@ -223,7 +227,7 @@ struct GasMDResult {
     unsigned int bins = 0;
     std::vector<unsigned int> contactHistogram;
     std::vector<GasMDSnapshot> snapshots;
-    unsigned int cullAccepted = 0, cullRejected = 0, culled = 0;
+    unsigned int cullAccepted = 0, cullRejected = 0, culled = 0, regrowAccepted = 0, regrowRejected = 0, regrown = 0;
     std::vector<std::array<double,3>> trace;    // cooling: (step, T, smoothed score S) every 20 steps
     double transT = 0, transHigh = 0, transLow = 0;   // transition hold: temperature, log10 S plateaus above and below it
     unsigned long transStep = 0;                // step of the cooling clock at which the hold started

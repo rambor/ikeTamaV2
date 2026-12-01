@@ -1074,7 +1074,7 @@ GasMDResult GasMD::run(){
     // block cull: every cullEvery steps (within cullFrom..cullUntil of the cooling) remove a random cullFrac of the
     // atoms at once; after the next interval keep it if the fit (log S averaged over the second half of the
     // interval) is no worse than cullTol, else restore the state saved before the cull
-    bool cullPending = false, haveBefore = false; double sBefore = 0.0, lnSum = 0.0; unsigned long lnCnt = 0;
+    bool cullPending = false, haveBefore = false, cRegrow = false; double sBefore = 0.0, lnSum = 0.0; unsigned long lnCnt = 0;
     std::vector<double> cX, cV, cW; unsigned int cN = 0; double cD0 = d0, cD0T = d0; unsigned int cK = 0;
     std::uniform_real_distribution<double> cullU(0.0, 1.0);
     auto cullCheck = [&](unsigned long step, bool cooling){
@@ -1087,10 +1087,13 @@ GasMDResult GasMD::run(){
         if (cullPending){
             bool split = false;
             if (p.cullConnected){ std::vector<int> lab; std::vector<unsigned int> ct; split = clusterLabels(lab, ct) > 1; }
-            if (split || avg - sBefore > p.cullTol){              // worse, or the body came apart: restore
+            const double tol = cRegrow ? p.regrowTol : p.cullTol;
+            if (split || avg - sBefore > tol){                    // worse, or the body came apart: restore
                 x = cX; v = cV; wgt = cW; n = cN; d0Target = cD0T; setSize(cD0);
-                res.cullRejected++; removed -= cK; changed = true;
-            } else { if (!p.cullAnchor) sBefore = avg; res.cullAccepted++; res.culled += cK; }   // anchor: keep the reference of the full set
+                if (cRegrow) res.regrowRejected++; else { res.cullRejected++; removed -= cK; }
+                changed = true;
+            } else if (cRegrow){ sBefore = avg; res.regrowAccepted++; res.regrown += cK; }   // same N: the reference moves on
+            else { if (!p.cullAnchor) sBefore = avg; res.cullAccepted++; res.culled += cK; }   // anchor: keep the reference of the full set
             cullPending = false;
         }
         const double u = (double)clock(step)/std::max(1ul, p.coolSteps);
@@ -1098,7 +1101,9 @@ GasMDResult GasMD::run(){
         unsigned int k = std::max(1u, (unsigned int)std::lround(p.cullFrac*n));
         const unsigned int floorN = std::max({4u, p.cullMin, nTarget});      // nTarget: the pair size may not pass the target radius
         if (n > floorN) k = std::min(k, n - floorN);
-        if (cooling && haveBefore && u >= p.cullFrom && u < p.cullUntil && n >= k + floorN){
+        cRegrow = p.regrow && !(n >= k + floorN && n > floorN);   // nothing left to cull: cull and regrow instead
+        if (cRegrow) k = std::max(1u, (unsigned int)std::lround(p.cullFrac*n));
+        if (cooling && haveBefore && u >= p.cullFrom && u < p.cullUntil && (cRegrow ? n >= k + 4 : n >= k + floorN)){
             cX = x; cV = v; cW = wgt; cN = n; cD0 = d0; cD0T = d0Target; cK = k;
             std::vector<unsigned int> idx(n); for (unsigned int i = 0; i < n; i++) idx[i] = i;
             for (unsigned int m = 0; m < k; m++){ const unsigned int j = m + (unsigned int)(cullU(gen)*(n - m)) % (n - m); std::swap(idx[m], idx[j]); }
@@ -1108,7 +1113,25 @@ GasMDResult GasMD::run(){
                 for (int q = 0; q < 3; q++){ x[3*i+q] = x[3*last+q]; v[3*i+q] = v[3*last+q]; }
                 wgt[i] = wgt[last]; n--; x.resize(3*n); v.resize(3*n); wgt.resize(n);
             }
-            removed += k; resize(); cullPending = true; changed = true;
+            if (cRegrow){
+                // put k atoms back, each one pair spacing from a random atom, clear of all others (0.8 pair spacing)
+                const double dd = d0, dmin2 = 0.64*dd*dd; unsigned int put = 0;
+                std::normal_distribution<double> gN(0.0, 1.0);
+                for (unsigned int tries = 0; put < k && tries < 400u*k; tries++){
+                    const unsigned int a = (unsigned int)(cullU(gen)*n) % n;
+                    double ux = gN(gen), uy = gN(gen), uz = gN(gen); const double r = std::sqrt(ux*ux + uy*uy + uz*uz);
+                    const double bx = x[3*a] + dd*ux/r, by = x[3*a+1] + dd*uy/r, bz = x[3*a+2] + dd*uz/r;
+                    bool clear = true;
+                    for (unsigned int j = 0; j < n && clear; j++){
+                        const double dx = bx - x[3*j], dy = by - x[3*j+1], dz = bz - x[3*j+2];
+                        if (dx*dx + dy*dy + dz*dz < dmin2) clear = false;
+                    }
+                    if (!clear) continue;
+                    x.push_back(bx); x.push_back(by); x.push_back(bz); v.push_back(0); v.push_back(0); v.push_back(0); wgt.push_back(1.0);
+                    n++; put++;
+                }
+            } else { removed += k; resize(); }
+            cullPending = true; changed = true;
         }
         if (changed){
             fPair.assign(3*(size_t)n, 0.0); fData.assign(3*(size_t)n, 0.0); fCap.assign(3*(size_t)n, 0.0);
@@ -1311,6 +1334,7 @@ GasMDResult GasMD::run(){
     if (snapEvery) record(total, 0.0);
     res.added = added; res.removed = removed;
     if (p.cullEvery && p.verbose) printf("  CULL  accepted %u, rejected %u, atoms culled %u\n", res.cullAccepted, res.cullRejected, res.culled);
+    if (p.regrow && p.verbose) printf("  REGROW  accepted %u, rejected %u, atoms moved %u\n", res.regrowAccepted, res.regrowRejected, res.regrown);
     res.d0 = d0; res.s = s;
     if (holdLen){ res.transT = p.transT; res.transStep = hStart; }
     res.jumpMeanDU = res.jumpTried ? jumpSumDU/res.jumpTried : 0.0;
@@ -1395,6 +1419,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
     if (q.rescale) rem("GROWTH", "spacing relaxes over " + std::to_string(q.rescaleSteps) + " steps; adds next to " + (q.addInside ? std::string("any atom") : std::string("surface atoms")) + (q.muStart > -1e8f ? num(q.muStart, "; mu fades from %.2f") + num(q.mu, " to %.2f over the cooling") : std::string("")));
     if (q.cullEvery) rem("BLOCK CULL", num(100*q.cullFrac, "%.1f%% of the atoms every ") + std::to_string(q.cullEvery) + num(q.cullFrom, " steps from %.2f") + num(q.cullUntil, " to %.2f of the cooling") + num(q.cullTol, ", kept if log S rises by at most %.2f") + (q.cullAnchor ? " over the first (full) fit" : " over the last kept fit") + (q.cullConnected ? " and the body stays in one piece" : "") + "; accepted " + std::to_string(r.cullAccepted) + ", rejected " + std::to_string(r.cullRejected)
+                             + (q.regrow ? "; regrow accepted " + std::to_string(r.regrowAccepted) + ", rejected " + std::to_string(r.regrowRejected) : std::string())
                              + (r.nTarget ? "; cap " + std::to_string(r.nTarget) + num(q.targetRadiusBins, " atoms (pair size 2 x %.3f bin widths)") : std::string()));
     if (q.finalRadiusBins > 0) rem("FINAL RADIUS", num(q.finalRadiusBins, "%.3f bin widths after the cull (pair size ") + num(2.0*q.finalRadiusBins*r.binWidth, "%.3f A), fixed for the equilibration and refinement"));
     if (q.softEndBins > 0) rem("SOFT RADIUS SCHEDULE", num(2.0*q.softEndBins, "shrinks geometrically over the cooling to %.3f x bin width") + num(r.d0, " (final %.3f A)"));
