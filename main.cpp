@@ -200,7 +200,7 @@ int main(int argc, char** argv) {
             ("gmdRadiusBins", po::value<float>(&gmd.radiusBins)->default_value(gmd.radiusBins), "velocity gas: atom radius as a share of the P(r) bin width (e.g. 0.495: diameter 0.99 x bin width); 0: size from the Porod volume")
             ("gmdLatticeSize", po::bool_switch(&gmd.latticeSize), "velocity gas: atom diameter = 2 x the lattice bead radius (bin width x sqrt(3)/6), as in the lattice models, instead of filling the Porod volume by close packing")
             ("gmdAtomScale", po::value<float>(&gmd.atomScale)->default_value(gmd.atomScale), "velocity gas: atom size (pair minimum) as a factor of the spacing at which the atoms close-packed fill the Porod volume (< 1: smaller atoms, open network)")
-            ("gmdCool", po::value<unsigned long>(&gmd.coolSteps)->default_value(gmd.coolSteps), "velocity gas: MD steps while the temperature falls")
+            ("gmdCool", po::value<unsigned long>(&gmd.coolSteps)->default_value(gmd.coolSteps), "velocity gas: MD steps while the temperature falls (0: automatic, 500 x (Dmax / bin width)^2)")
             ("gmdPartners", po::value<unsigned int>(&gmd.partners)->default_value(gmd.partners), "velocity gas: partner attraction in the cooling: each atom is pulled towards this many partner atoms, redrawn every gmdPartnerEvery steps (its nearest, or a random set of the gas); discounted to 0 as its contacts reach gmdPartnerMin (0: off; use with --gmdHull 0 instead of the hull)")
             ("gmdPartnerForce", po::value<float>(&gmd.partnerForce)->default_value(gmd.partnerForce), "velocity gas: partner attraction strength (well depths / s) on an isolated atom")
             ("gmdPartnerNear", po::value<float>(&gmd.partnerNear)->default_value(gmd.partnerNear), "velocity gas: share of the atoms whose partners are their nearest atoms (the rest: random atoms of the gas)")
@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
             ("gmdPartnerMin", po::value<float>(&gmd.partnerMin)->default_value(gmd.partnerMin), "velocity gas: contacts at which an atom feels no partner attraction")
             ("gmdTransHold", po::value<unsigned long>(&gmd.transHold)->default_value(gmd.transHold), "velocity gas: pause the cooling for this many steps at the condensation transition (halfway down the drop in log S, found by a pilot cooling with the same seed; 0: off)")
             ("gmdTransT", po::value<float>(&gmd.transT)->default_value(gmd.transT), "velocity gas: temperature of the transition hold (0: found by the pilot cooling)")
-            ("gmdHold", po::value<unsigned long>(&gmd.holdSteps)->default_value(gmd.holdSteps), "velocity gas: refinement steps at the final temperature (add/remove on, no hull, lower score floor)")
+            ("gmdHold", po::value<unsigned long>(&gmd.holdSteps)->default_value(gmd.holdSteps), "velocity gas: refinement steps at the final temperature (0: automatic, coolSteps / 20; add/remove on, no hull, lower score floor)")
             ("gmdT0", po::value<float>(&gmd.T0)->default_value(gmd.T0), "velocity gas: starting temperature (Lennard-Jones well depth = 1; critical point ~1.3)")
             ("gmdT1", po::value<float>(&gmd.T1)->default_value(gmd.T1), "velocity gas: final temperature")
             ("gmdData", po::value<float>(&gmd.dataWeight)->default_value(gmd.dataWeight), "velocity gas: data weight lambda (data energy = lambda x N x ln score)")
@@ -238,6 +238,14 @@ int main(int argc, char** argv) {
             ("gmdSaw", po::value<unsigned int>(&gmd.sawCycles)->default_value(gmd.sawCycles), "velocity gas: sawtooth cooling: number of cycles; each jumps to a lower peak and cools to the final temperature (0: one cooling)")
             ("gmdSawDecay", po::value<float>(&gmd.sawDecay)->default_value(gmd.sawDecay), "velocity gas: sawtooth: each peak is the previous one times this")
             ("gmdMinRadiusBins", po::value<float>(&gmd.minRadiusBins)->default_value(gmd.minRadiusBins), "velocity gas: hard radius: the pair spacing is never below 2 x this x bin width (0: none)")
+            ("gmdCull", po::bool_switch(&gmd.cull), "velocity gas: the cull protocol: start from gmdCullStart x the cap, remove 5% every coolSteps/60 steps while log S stays within 0.5 of the full set and the body in one piece, never past the target radius (gmdTargetRadiusBins)")
+            ("gmdTargetRadiusBins", po::value<float>(&gmd.targetRadiusBins)->default_value(gmd.targetRadiusBins), "velocity gas: rescaled cull: the cull stops where the pair size reaches 2 x this x bin width (0.495: diameter 0.99 bin width); 0: no cap")
+            ("gmdCullStart", po::value<float>(&gmd.cullStart)->default_value(gmd.cullStart), "velocity gas: with the cull and no gmdAtoms, start from this x the cap")
+            ("gmdLadder", po::value<unsigned int>(&gmd.ladderStart)->default_value(gmd.ladderStart), "velocity gas: resolution ladder: fit the P(r) first at this many Shannon channels (e.g. 7), then ladder up to the data's resolution; implies the cull (0: off)")
+            ("gmdLadderStep", po::value<unsigned int>(&gmd.ladderStep)->default_value(gmd.ladderStep), "velocity gas: ladder: channels added per level")
+            ("gmdLadderSteps", po::value<unsigned long>(&gmd.ladderSteps)->default_value(gmd.ladderSteps), "velocity gas: ladder: cooling steps of each later level (0: 500 x gmdLadder^2)")
+            ("gmdLadderT0", po::value<float>(&gmd.ladderT0)->default_value(gmd.ladderT0), "velocity gas: ladder: each later level is warmed to this temperature and cooled")
+            ("gmdLadderGrow", po::value<float>(&gmd.ladderGrow)->default_value(gmd.ladderGrow), "velocity gas: ladder: each later level starts with this x its cap (new beads next to the last model's)")
             ("gmdFinalRadiusBins", po::value<float>(&gmd.finalRadiusBins)->default_value(gmd.finalRadiusBins), "velocity gas: after the cull the pair size relaxes to 2 x this x bin width and stays fixed for the equilibration and refinement (0.495: diameter 0.99 bin width); 0: off")
             ("gmdRescaleSteps", po::value<unsigned int>(&gmd.rescaleSteps)->default_value(gmd.rescaleSteps), "velocity gas: rescale: steps over which the pair size relaxes to its new value (1: at once)")
             ("gmdAddInside", po::bool_switch(&gmd.addInside), "velocity gas: add moves may start from any atom, not only surface atoms")
@@ -361,7 +369,7 @@ int main(int argc, char** argv) {
                 GasMDResult res;
                 if (gmdTrials > 1){
                     // several short condensations; the best (smoothed P(r) score) is refined
-                    GasMDParams tp = gmd; tp.coolSteps = gmdTrialCool; tp.holdSteps = 0; tp.quenchSteps = 0; tp.snapshots = 0;
+                    GasMDParams tp = gmd; tp.coolSteps = gmdTrialCool; tp.holdSteps = 1; tp.quenchSteps = 0; tp.snapshots = 0;
                     std::vector<GasMDResult> trials; size_t best = 0;
                     for (unsigned int t = 0; t < gmdTrials; t++){
                         tp.seed = next++;
@@ -379,7 +387,7 @@ int main(int argc, char** argv) {
                     res = gas.run();
                 } else {
                     gmd.seed = next++;
-                    res = GasMD::condense(&data, gmd);
+                    res = gmd.ladderStart > 0 ? GasMD::ladder(&data, gmd) : GasMD::condense(&data, gmd);
                 }
                 const std::string name = prefix + "_gmd_" + std::to_string(k + 1) + ".pdb";
                 GasMD::writePDB(res, name, "ikeTama --gasMD run " + std::to_string(k + 1) + " of " + std::to_string(gmdRuns));

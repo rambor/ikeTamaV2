@@ -60,6 +60,20 @@ struct GasMDParams {
     unsigned long cullEvery = 0;  // block cull (see run): interval in steps (0: off)
     float cullFrac = 0.05f, cullFrom = 0.1f, cullUntil = 0.8f, cullTol = 0.1f;
     unsigned int cullMin = 4;
+    float targetRadiusBins = 0.495f; // rescaled cull: the cull stops where the pair size would pass 2 x this x bin width
+                                     // (0.495: diameter 0.99 bin width), i.e. at nTarget = sqrt(2) Vp (atomScale / (2 r bw))^3
+                                     // atoms; with cull and atoms = 0 the run starts from cullStart x nTarget (0: no cap)
+    float cullStart = 1.75f;
+    // resolution ladder (GasMD::ladder): the P(r) is first fitted with ladderStart Shannon channels (bin width Dmax /
+    // channels, beads 0.99 bin width across), then the channels grow by ladderStep up to the data's own; each level
+    // starts from the last level's model, filled up with new beads to ladderGrow x its cap, warmed to ladderT0 and
+    // cooled over ladderSteps (0: 500 x ladderStart^2) with the cull. channels > 0: this run's bin width (kernel 2)
+    float channels = 0.0f;
+    unsigned int ladderStart = 0, ladderStep = 3;
+    unsigned long ladderSteps = 0;
+    float ladderT0 = 0.6f, ladderGrow = 1.0f;
+    bool cull = false;            // the cull protocol: interval coolSteps/60, anchored, tolerance 0.5, one body, start and cap
+                                  // from targetRadiusBins (explicit cullEvery / cullTol still win)
     float finalRadiusBins = 0.0f; // after the cull (cullUntil): the pair size relaxes to 2 x this x bin width and stays fixed
                                   // for the rest of the cooling (equilibration) and the refinement (0.495: diameter 0.99 bin width); 0: off
     bool cullAnchor = false;
@@ -78,8 +92,8 @@ struct GasMDParams {
     bool latticeSize = false;     // atom diameter d0 = 2 x the lattice bead radius (bin width x sqrt(3)/6), as the lattice models
     float atomScale = 1.0f;       // pair minimum d0 = atomScale x the spacing at which N close-packed atoms fill the Porod volume
                                   // (< 1: smaller atoms, which must form an open network to fill the volume)
-    unsigned long coolSteps = 20000;   // MD steps while the temperature falls
-    unsigned long holdSteps = 3000;    // refinement: MD steps at the final temperature (add/remove on, no hull, lower floor)    // MD steps at the final temperature
+    unsigned long coolSteps = 0;       // MD steps while the temperature falls (0: automatic, 500 x n_s^2 with n_s = Dmax / bin width)
+    unsigned long holdSteps = 0;       // 0: automatic, coolSteps / 20 (at least 1000). Refinement: MD steps at the final temperature (add/remove on, no hull, lower floor)    // MD steps at the final temperature
     // transition hold: the cooling pauses for transHold steps at transT (the clock of the cooling stops: hull release,
     // gravity and every other cooling-fraction rule see the same schedule, only later). transT <= 0 with transHold > 0:
     // found by GasMD::condense from a pilot cooling (the temperature halfway down the drop in log S)
@@ -187,7 +201,7 @@ struct GasMDSnapshot {
     unsigned long step = 0;
     double temperature = 0, kinetic = 0, score = 0;
     unsigned int clusters = 0;
-    double contactsPerAtom = 0, rg = 0;
+    double contactsPerAtom = 0, rg = 0, binWidth = 0;
     std::vector<std::array<float,3>> positions;
 };
 
@@ -196,7 +210,7 @@ struct GasMDResult {
     std::vector<std::array<float,3>> allPositions;   // every atom of the final state, same centring (to continue a run)
     double score = 0;             // ikeTama's P(r) score (hard bins) of the model
     double smoothScore = 0;       // the smoothed score of the final state
-    unsigned int startN = 0, finalN = 0, clusters = 0, added = 0, removed = 0, faded = 0, fadeRejected = 0;
+    unsigned int nTarget = 0, startN = 0, finalN = 0, clusters = 0, added = 0, removed = 0, faded = 0, fadeRejected = 0;
     unsigned long searchTried = 0, searchAccepted = 0, relocTried = 0, relocAccepted = 0, jumpTried = 0, jumpAccepted = 0;
     double jumpMeanDU = 0;                      // mean relaxed energy change of the jumps
     double relocDownhill = 0;                   // total energy gained by accepted relocations
@@ -231,6 +245,8 @@ public:
     static GasMDTransition transition(const GasMDResult & r, unsigned long window = 500);
     // run with the transition hold: a pilot cooling (same seed) finds transT when it is not given, then the full run
     static GasMDResult condense(PofRData *data, GasMDParams params);
+    // resolution ladder (see ladderStart): one run per level, the snapshots of all levels in the final result
+    static GasMDResult ladder(PofRData *data, GasMDParams params);
     static void writePDB(const GasMDResult & r, const std::string & filename, const std::string & remark = "");
     static void writeFrames(const GasMDResult & r, const std::string & filename);   // snapshots, one MODEL each
 
@@ -249,7 +265,7 @@ private:
     GasMDParams p;
     std::mt19937 gen;
 
-    unsigned int n = 0, maxbin = 0, zeroBin = 0, scoreBins = 0, nPorod = 0;
+    unsigned int n = 0, maxbin = 0, zeroBin = 0, scoreBins = 0, nPorod = 0, nTarget = 0;
     double muNow = 0, dHard = 0, wTail = 0;
     double vpStore = 0;   // scoreBins: bins in the score (zeroBin, +1 with the B-spline kernel)
     float d0 = 0, s = 0, rcut = 0, wallR = 0, binWidth = 0, invBin = 0;

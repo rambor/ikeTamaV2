@@ -63,12 +63,28 @@ inline int spread(double d, double ib, unsigned int maxbin, int kernel, int * bi
 
 GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(params.seed) {
     binWidth = (float)pData->getBinWidth();
+    if (p.channels > 0){ binWidth = (float)(pData->getDmax()/p.channels); p.kernel = 2; }   // coarser resolution: the B-spline target is built from the curve
     invBin = 1.0f/binWidth;
     const double rLattice = binWidth*std::sqrt(3.0)/6.0;            // lattice bead radius
     const double rl = rLattice*std::sqrt(7.0)/2.0;                  // ikeTama bead volume convention (as --pgas)
     const double vBead = 4.0/3.0*M_PI*rl*rl*rl;
     const double vp = pData->getVolume();
-    n = p.atoms > 0 ? p.atoms : (unsigned int)std::lround(p.fraction*vp/vBead);
+    // automatic schedule from the data: cooling ~ n_s^2 (n_s = Dmax / bin width, the particle size in bead spacings:
+    // the gas rearranges across the particle by diffusion), refinement 1/20 of it, cull interval 1/60 of it
+    const double ns = std::max(1.0, (double)pData->getDmax()/binWidth);
+    if (p.coolSteps == 0 && p.start.empty()) p.coolSteps = (unsigned long)std::lround(500.0*ns*ns);   // from given positions: no cooling
+    if (p.holdSteps == 0) p.holdSteps = std::max(1000ul, p.coolSteps/20);
+    if (p.cull){
+        if (p.cullEvery == 0) p.cullEvery = std::max(200ul, p.coolSteps/60);
+        p.cullAnchor = true; p.cullConnected = true; if (p.cullTol == 0.1f) p.cullTol = 0.5f;
+    }
+    // cap of the rescaled cull: the atom count at which the pair size reaches 2 x targetRadiusBins x bin width
+    if (p.rescale && p.targetRadiusBins > 0){
+        const double dT = 2.0*p.targetRadiusBins*binWidth/p.atomScale;
+        nTarget = (unsigned int)std::max(4l, std::lround(std::sqrt(2.0)*vp/(dT*dT*dT)));
+    }
+    n = p.atoms > 0 ? p.atoms : (p.cullEvery && nTarget ? (unsigned int)std::lround(p.cullStart*nTarget)
+                                                         : (unsigned int)std::lround(p.fraction*vp/vBead));
     vpStore = vp; nPorod = (unsigned int)std::max(2l, std::lround(p.fraction*vp/vBead));
     if (vp <= 0 || n < (p.rescale ? 2u : 4u)) throw std::invalid_argument("GasMD: cannot size the model from the Porod volume");
     d0 = p.atomScale*(float)std::cbrt(std::sqrt(2.0)*vp/n);         // atomScale 1: the close-packed solid of n atoms fills the Porod volume
@@ -86,7 +102,8 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
 
     maxbin = std::max((unsigned int)hardBin(2.0*(wallR + 2.0*d0), invBin, 1u<<30) + 2, (unsigned int)pData->getShannonBins());
     pData->setScoringFunction(maxbin);
-    zeroBin = pData->getZeroBin();
+    zeroBin = p.channels > 0 ? (unsigned int)std::ceil(pData->getDmax()*invBin) : pData->getZeroBin();
+    if (p.channels > 0) maxbin = std::max(maxbin, zeroBin + 3);
     target.assign(maxbin, 0.0f);
     const float * w = pData->getWorkingProbabilityPerBin();
     for (unsigned int k = 0; k < maxbin; k++) target[k] = (k < zeroBin) ? w[k] : 0.0f;
@@ -816,6 +833,58 @@ GasMDTransition GasMD::transition(const GasMDResult & r, unsigned long window){
     return t;
 }
 
+// resolution ladder: fit the P(r) at ladderStart Shannon channels first (few large beads: cheap, and the overall shape
+// forms without fine detail to trap it), then add ladderStep channels per level up to the data's own resolution. Each
+// level starts from the last model filled up with new beads (placed one pair spacing from a random bead, clear of the
+// others) to ladderGrow x the level's cap, warms to ladderT0 and cools with the cull, which trims it back towards the cap
+GasMDResult GasMD::ladder(PofRData *data, GasMDParams params){
+    const double dmax = data->getDmax(), vp = data->getVolume(), bwData = data->getBinWidth();
+    const double full = dmax/bwData;
+    std::vector<double> levels;
+    for (double c = params.ladderStart; c < full - 0.5*params.ladderStep; c += params.ladderStep) levels.push_back(c);
+    levels.push_back(0.0);                                               // 0: the data's own bin width
+    const unsigned long lsteps = params.ladderSteps ? params.ladderSteps
+                               : (unsigned long)std::lround(500.0*params.ladderStart*params.ladderStart);
+    std::mt19937_64 gen(params.seed ^ 0x9e3779b97f4a7c15ull);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    std::normal_distribution<double> G(0.0, 1.0);
+    GasMDResult last, out; std::vector<GasMDSnapshot> frames; unsigned long offset = 0;
+    for (size_t L = 0; L < levels.size(); L++){
+        GasMDParams q = params;
+        q.channels = (float)levels[L]; q.kernel = 2; q.seed = params.seed + 7919*L; q.cull = true;
+        const double bw = levels[L] > 0 ? dmax/levels[L] : bwData;
+        if (L > 0){
+            // fill up the last model to ladderGrow x this level's cap
+            const double dT = 2.0*q.targetRadiusBins*bw/q.atomScale;
+            const unsigned int cap = (unsigned int)std::max(4l, std::lround(std::sqrt(2.0)*vp/(dT*dT*dT)));
+            const unsigned int want = std::max((unsigned int)last.allPositions.size(), (unsigned int)std::lround(q.ladderGrow*cap));
+            const double d = q.atomScale*std::cbrt(std::sqrt(2.0)*vp/want), dmin2 = 0.8*0.8*d*d;
+            std::vector<std::array<float,3>> P = last.allPositions;
+            for (unsigned int tries = 0; P.size() < want && tries < 200u*want; tries++){
+                const auto & a = P[(size_t)(U(gen)*P.size()) % P.size()];
+                double ux = G(gen), uy = G(gen), uz = G(gen); const double r = std::sqrt(ux*ux + uy*uy + uz*uz);
+                const std::array<float,3> b = {(float)(a[0] + d*ux/r), (float)(a[1] + d*uy/r), (float)(a[2] + d*uz/r)};
+                bool clear = true;
+                for (const auto & c : P){ const double dx = b[0]-c[0], dy = b[1]-c[1], dz = b[2]-c[2]; if (dx*dx + dy*dy + dz*dz < dmin2){ clear = false; break; } }
+                if (clear) P.push_back(b);
+            }
+            q.start = P; q.atoms = (unsigned int)P.size(); q.coolSteps = lsteps; q.T0 = params.ladderT0; q.holdSteps = 0;
+        }
+        if (q.verbose) printf("  LADDER level %zu of %zu: %s (bin width %.3f A)%s\n", L + 1, levels.size(),
+                              levels[L] > 0 ? (std::to_string((int)levels[L]) + " channels").c_str() : "data resolution", bw,
+                              L > 0 ? (", from " + std::to_string(last.finalN) + " -> " + std::to_string(q.atoms) + " atoms").c_str() : "");
+        GasMD g(data, q);
+        last = g.run();
+        for (auto & sn : last.snapshots){ sn.step += offset; frames.push_back(sn); }
+        unsigned long total = q.start.empty() ? last.params.coolSteps : q.coolSteps;
+        offset += total + last.params.holdSteps + last.params.quenchSteps;
+        if (q.verbose) printf("  LADDER level %zu done: %u atoms (clusters %u), smoothed score %.4E, Rg %.2f, hull %.2f Vp, %.0f s\n",
+                              L + 1, last.finalN, last.clusters, last.smoothScore, last.rg, last.hullOverPorod, last.seconds);
+    }
+    out = last; out.snapshots = frames;
+    return out;
+}
+
 GasMDResult GasMD::condense(PofRData *data, GasMDParams params){
     GasMDTransition tr;
     if (params.transHold > 0 && params.transT <= 0 && params.start.empty() && params.coolSteps > 0){
@@ -846,7 +915,7 @@ GasMDResult GasMD::run(){
         n = (unsigned int)p.start.size(); nRef = n;
         x.assign(3*(size_t)n, 0.0); v.assign(3*(size_t)n, 0.0); wgt.assign(n, 1.0);
         fPair.assign(3*(size_t)n, 0.0); fData.assign(3*(size_t)n, 0.0); fCap.assign(3*(size_t)n, 0.0);
-        const double Tv = std::max(p.refineT0, p.T1);
+        const double Tv = p.coolSteps > 0 ? p.T0 : std::max(p.refineT0, p.T1);   // with a cooling: warmed to T0 first
         for (unsigned int i = 0; i < n; i++) for (int k = 0; k < 3; k++){ x[3*i+k] = p.start[i][k]; v[3*i+k] = std::sqrt(Tv)*gauss(gen); }
         removeDrift();
     } else
@@ -929,7 +998,7 @@ GasMDResult GasMD::run(){
     gravityNow = G0;
 
     GasMDResult res;
-    res.params = p; res.startN = n; res.d0 = d0; res.s = s; res.wallRadius = wallR;
+    res.params = p; res.startN = n; res.nTarget = nTarget; res.d0 = d0; res.s = s; res.wallRadius = wallR;
     updateBonds(); computeData(); forces();
     for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*kick*fData[k];      // first half impulse
 
@@ -947,7 +1016,7 @@ GasMDResult GasMD::run(){
 
     std::vector<int> label; std::vector<unsigned int> cont;
     auto record = [&](unsigned long step, double T){
-        GasMDSnapshot sn; sn.step = step; sn.temperature = T;
+        GasMDSnapshot sn; sn.step = step; sn.temperature = T; sn.binWidth = binWidth;
         double ke = 0; for (double q : v) ke += q*q; sn.kinetic = ke/(3.0*n);
         sn.score = lastS; sn.clusters = clusterLabels(label, cont);
         sn.contactsPerAtom = std::accumulate(cont.begin(), cont.end(), 0.0)/n; sn.rg = radiusOfGyration();
@@ -1010,7 +1079,8 @@ GasMDResult GasMD::run(){
     std::uniform_real_distribution<double> cullU(0.0, 1.0);
     auto cullCheck = [&](unsigned long step, bool cooling){
         if (p.cullEvery == 0) return;
-        if ((step % p.cullEvery) >= p.cullEvery/2){ lnSum += std::log(lastS + floorNow); lnCnt++; }
+        // the fit is judged on log S itself (no floor): the floor would hide the change once S is below it (30S)
+        if ((step % p.cullEvery) >= p.cullEvery/2){ lnSum += std::log(std::max(lastS, 1e-300)); lnCnt++; }
         if ((step + 1) % p.cullEvery != 0) return;
         const double avg = lnCnt ? lnSum/lnCnt : 0.0; lnSum = 0.0; lnCnt = 0;
         bool changed = false;
@@ -1025,8 +1095,10 @@ GasMDResult GasMD::run(){
         }
         const double u = (double)clock(step)/std::max(1ul, p.coolSteps);
         if (!haveBefore && u >= p.cullFrom){ sBefore = avg; haveBefore = true; }   // reference: the condensed full set
-        const unsigned int k = std::max(1u, (unsigned int)std::lround(p.cullFrac*n));
-        if (cooling && haveBefore && u >= p.cullFrom && u < p.cullUntil && n >= k + std::max(4u, p.cullMin)){
+        unsigned int k = std::max(1u, (unsigned int)std::lround(p.cullFrac*n));
+        const unsigned int floorN = std::max({4u, p.cullMin, nTarget});      // nTarget: the pair size may not pass the target radius
+        if (n > floorN) k = std::min(k, n - floorN);
+        if (cooling && haveBefore && u >= p.cullFrom && u < p.cullUntil && n >= k + floorN){
             cX = x; cV = v; cW = wgt; cN = n; cD0 = d0; cD0T = d0Target; cK = k;
             std::vector<unsigned int> idx(n); for (unsigned int i = 0; i < n; i++) idx[i] = i;
             for (unsigned int m = 0; m < k; m++){ const unsigned int j = m + (unsigned int)(cullU(gen)*(n - m)) % (n - m); std::swap(idx[m], idx[j]); }
@@ -1275,7 +1347,7 @@ GasMDResult GasMD::run(){
             const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2];
             h[hardBin(std::sqrt(dx*dx + dy*dy + dz*dz), invBin, maxbin)]++;
         }
-        res.score = pData->getScore(h);
+        res.score = p.channels > 0 ? res.smoothScore : pData->getScore(h);   // coarser level: the smoothed score
     }
     res.dataFile = pData->getFilename(); res.dataRg = pData->getRg(); res.dmax = pData->getDmax();
     res.porodVolume = pData->getVolume(); res.binWidth = binWidth; res.bins = maxbin;
@@ -1322,7 +1394,8 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
         (q.exchangeData ? "; judged by data + mu only" : "; judged by data + pair energy + mu") + (q.exchangeAny ? "; any atom removable" : "; removal of atoms with at most 4 contacts") + (q.exchangeConnected ? "; no removal that splits the body" : "") + "; add tries " + std::to_string(q.addTries));
     rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
     if (q.rescale) rem("GROWTH", "spacing relaxes over " + std::to_string(q.rescaleSteps) + " steps; adds next to " + (q.addInside ? std::string("any atom") : std::string("surface atoms")) + (q.muStart > -1e8f ? num(q.muStart, "; mu fades from %.2f") + num(q.mu, " to %.2f over the cooling") : std::string("")));
-    if (q.cullEvery) rem("BLOCK CULL", num(100*q.cullFrac, "%.1f%% of the atoms every ") + std::to_string(q.cullEvery) + num(q.cullFrom, " steps from %.2f") + num(q.cullUntil, " to %.2f of the cooling") + num(q.cullTol, ", kept if log S rises by at most %.2f") + (q.cullAnchor ? " over the first (full) fit" : " over the last kept fit") + (q.cullConnected ? " and the body stays in one piece" : "") + "; accepted " + std::to_string(r.cullAccepted) + ", rejected " + std::to_string(r.cullRejected));
+    if (q.cullEvery) rem("BLOCK CULL", num(100*q.cullFrac, "%.1f%% of the atoms every ") + std::to_string(q.cullEvery) + num(q.cullFrom, " steps from %.2f") + num(q.cullUntil, " to %.2f of the cooling") + num(q.cullTol, ", kept if log S rises by at most %.2f") + (q.cullAnchor ? " over the first (full) fit" : " over the last kept fit") + (q.cullConnected ? " and the body stays in one piece" : "") + "; accepted " + std::to_string(r.cullAccepted) + ", rejected " + std::to_string(r.cullRejected)
+                             + (r.nTarget ? "; cap " + std::to_string(r.nTarget) + num(q.targetRadiusBins, " atoms (pair size 2 x %.3f bin widths)") : std::string()));
     if (q.finalRadiusBins > 0) rem("FINAL RADIUS", num(q.finalRadiusBins, "%.3f bin widths after the cull (pair size ") + num(2.0*q.finalRadiusBins*r.binWidth, "%.3f A), fixed for the equilibration and refinement"));
     if (q.softEndBins > 0) rem("SOFT RADIUS SCHEDULE", num(2.0*q.softEndBins, "shrinks geometrically over the cooling to %.3f x bin width") + num(r.d0, " (final %.3f A)"));
     if (q.well) rem("PAIR POTENTIAL", "well: hard core at 2 x hard radius, flat well (depth 1) out to the soft radius d0, half-cosine to 0 over half the hard diameter");
@@ -1379,8 +1452,8 @@ void GasMD::writeFrames(const GasMDResult & r, const std::string & filename){
     for (size_t m = 0; m < r.snapshots.size(); m++){
         const GasMDSnapshot & sn = r.snapshots[m];
         snprintf(line, sizeof line, "MODEL     %4zu\n", m + 1); out << line;
-        snprintf(line, sizeof line, "REMARK 265 STEP %lu  T %.5f  KINETIC %.5f  SCORE %.6E  CLUSTERS %u  CONTACTS/ATOM %.3f  Rg %.3f\n",
-                 sn.step, sn.temperature, sn.kinetic, sn.score, sn.clusters, sn.contactsPerAtom, sn.rg); out << line;
+        snprintf(line, sizeof line, "REMARK 265 STEP %lu  T %.5f  KINETIC %.5f  SCORE %.6E  CLUSTERS %u  CONTACTS/ATOM %.3f  Rg %.3f  BINWIDTH %.4f\n",
+                 sn.step, sn.temperature, sn.kinetic, sn.score, sn.clusters, sn.contactsPerAtom, sn.rg, sn.binWidth); out << line;
         for (size_t i = 0; i < sn.positions.size(); i++){
             const auto & c = sn.positions[i];
             snprintf(line, sizeof line, "ATOM  %5zu  CA  ALA %c%4zu    %8.3f%8.3f%8.3f  1.00  0.00           C\n",
