@@ -892,8 +892,9 @@ GasMDResult GasMD::run(){
         const double tu = p.well ? dHard/std::pow(2.0, 1.0/6.0) : (double)s;      // time unit: the stiff part of the potential
         dt = (double)p.dt*tu; gamma = (double)p.friction/tu; maxStep = 0.2*tu;
     };
+    bool sizeFixed = false;                                          // finalRadiusBins: set once the cull is over
     auto resize = [&](){                                             // new target; the size relaxes to it over rescaleSteps
-        if (!p.rescale) return;
+        if (!p.rescale || sizeFixed) return;
         d0Target = p.atomScale*std::cbrt(std::sqrt(2.0)*vpStore/n);
         if (p.minRadiusBins > 0) d0Target = std::max(d0Target, 2.0*p.minRadiusBins*binWidth);
         if (p.rescaleSteps <= 1) setSize(d0Target);
@@ -1052,8 +1053,18 @@ GasMDResult GasMD::run(){
             const double want = std::max(dHard, softStart*std::pow(dEnd/softStart, u));
             if (std::abs(want - d0) > 1e-5*want) setSize(want);
         }
-        else if (p.rescale && p.rescaleSteps > 1 && std::abs(d0 - d0Target) > 1e-4*d0Target)
-            setSize(d0 + (d0Target - d0)/p.rescaleSteps);
+        else {
+            if (!sizeFixed && p.finalRadiusBins > 0 && p.cullEvery && !cullPending && step < coolEnd
+                && (double)clock(step)/std::max(1ul, p.coolSteps) >= p.cullUntil){
+                // the cull is over: the pair size goes to the final radius and is fixed (no more rescaling)
+                sizeFixed = true; d0Target = 2.0*p.finalRadiusBins*binWidth; res.fixStep = step;
+                if (p.rescaleSteps <= 1) setSize(d0Target);
+                if (p.verbose) printf("  FINAL RADIUS  step %lu: %u atoms, pair size %.3f -> %.3f A (radius %.3f bin widths), fixed from here\n",
+                                      step, n, (double)d0, d0Target, (double)p.finalRadiusBins);
+            }
+            if ((p.rescale || sizeFixed) && p.rescaleSteps > 1 && std::abs(d0 - d0Target) > 1e-4*d0Target)
+                setSize(d0 + (d0Target - d0)/p.rescaleSteps);
+        }
         // chemical potential: fades linearly from muStart to mu over the cooling (muStart = mu: constant)
         muNow = (p.muStart > -1e8f && step < coolEnd) ? p.mu + (p.muStart - p.mu)*std::max(0.0, 1.0 - (double)clock(step)/p.coolSteps) : p.mu;
         const bool cooling = step < coolEnd, refining = !cooling && step < coolEnd + p.holdSteps, quench = !cooling && !refining;
@@ -1312,6 +1323,7 @@ void GasMD::writePDB(const GasMDResult & r, const std::string & filename, const 
     rem("HISTOGRAM KERNEL", q.kernel == 2 ? "quadratic B-spline over 3 bins (data blurred to match)" : "linear between the 2 nearest bin centres");
     if (q.rescale) rem("GROWTH", "spacing relaxes over " + std::to_string(q.rescaleSteps) + " steps; adds next to " + (q.addInside ? std::string("any atom") : std::string("surface atoms")) + (q.muStart > -1e8f ? num(q.muStart, "; mu fades from %.2f") + num(q.mu, " to %.2f over the cooling") : std::string("")));
     if (q.cullEvery) rem("BLOCK CULL", num(100*q.cullFrac, "%.1f%% of the atoms every ") + std::to_string(q.cullEvery) + num(q.cullFrom, " steps from %.2f") + num(q.cullUntil, " to %.2f of the cooling") + num(q.cullTol, ", kept if log S rises by at most %.2f") + (q.cullAnchor ? " over the first (full) fit" : " over the last kept fit") + (q.cullConnected ? " and the body stays in one piece" : "") + "; accepted " + std::to_string(r.cullAccepted) + ", rejected " + std::to_string(r.cullRejected));
+    if (q.finalRadiusBins > 0) rem("FINAL RADIUS", num(q.finalRadiusBins, "%.3f bin widths after the cull (pair size ") + num(2.0*q.finalRadiusBins*r.binWidth, "%.3f A), fixed for the equilibration and refinement"));
     if (q.softEndBins > 0) rem("SOFT RADIUS SCHEDULE", num(2.0*q.softEndBins, "shrinks geometrically over the cooling to %.3f x bin width") + num(r.d0, " (final %.3f A)"));
     if (q.well) rem("PAIR POTENTIAL", "well: hard core at 2 x hard radius, flat well (depth 1) out to the soft radius d0, half-cosine to 0 over half the hard diameter");
     if (q.minRadiusBins > 0) rem("SPACING FLOOR", num(q.minRadiusBins, "d0 at least 2 x %.4f x bin width"));

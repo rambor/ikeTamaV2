@@ -60,6 +60,8 @@ struct GasMDParams {
     unsigned long cullEvery = 0;  // block cull (see run): interval in steps (0: off)
     float cullFrac = 0.05f, cullFrom = 0.1f, cullUntil = 0.8f, cullTol = 0.1f;
     unsigned int cullMin = 4;
+    float finalRadiusBins = 0.0f; // after the cull (cullUntil): the pair size relaxes to 2 x this x bin width and stays fixed
+                                  // for the rest of the cooling (equilibration) and the refinement (0.495: diameter 0.99 bin width); 0: off
     bool cullAnchor = false;
     bool cullConnected = false;   // also restore when the body is in more than one piece after re-equilibration      // compare every cull with the fit of the first (full) set, not the last kept one
     float softEndBins = 0.0f;     // > 0 (well potential): the soft radius shrinks over the cooling from its start to
@@ -211,6 +213,7 @@ struct GasMDResult {
     std::vector<std::array<double,3>> trace;    // cooling: (step, T, smoothed score S) every 20 steps
     double transT = 0, transHigh = 0, transLow = 0;   // transition hold: temperature, log10 S plateaus above and below it
     unsigned long transStep = 0;                // step of the cooling clock at which the hold started
+    unsigned long fixStep = 0;                  // finalRadiusBins: step at which the pair size was fixed (0: never)
 };
 
 struct GasMDTransition {

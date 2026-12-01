@@ -238,6 +238,7 @@ int main(int argc, char** argv) {
             ("gmdSaw", po::value<unsigned int>(&gmd.sawCycles)->default_value(gmd.sawCycles), "velocity gas: sawtooth cooling: number of cycles; each jumps to a lower peak and cools to the final temperature (0: one cooling)")
             ("gmdSawDecay", po::value<float>(&gmd.sawDecay)->default_value(gmd.sawDecay), "velocity gas: sawtooth: each peak is the previous one times this")
             ("gmdMinRadiusBins", po::value<float>(&gmd.minRadiusBins)->default_value(gmd.minRadiusBins), "velocity gas: hard radius: the pair spacing is never below 2 x this x bin width (0: none)")
+            ("gmdFinalRadiusBins", po::value<float>(&gmd.finalRadiusBins)->default_value(gmd.finalRadiusBins), "velocity gas: after the cull the pair size relaxes to 2 x this x bin width and stays fixed for the equilibration and refinement (0.495: diameter 0.99 bin width); 0: off")
             ("gmdRescaleSteps", po::value<unsigned int>(&gmd.rescaleSteps)->default_value(gmd.rescaleSteps), "velocity gas: rescale: steps over which the pair size relaxes to its new value (1: at once)")
             ("gmdAddInside", po::bool_switch(&gmd.addInside), "velocity gas: add moves may start from any atom, not only surface atoms")
             ("gmdMuStart", po::value<float>(&gmd.muStart)->default_value(gmd.muStart), "velocity gas: chemical potential at the start of the cooling, fading linearly to gmdMu (default: constant gmdMu)")
