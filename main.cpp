@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
     float cemapLambda = -1.0f;   // --cemapLambda: a single densrefine prior weight (< 0: the ladder)   // densrefine mass-constrained map (--cemap --mass)
     bool useParticleGas = false; unsigned int pgRuns = 1;   // off-lattice particle gas
     bool useGasMD = false, useGasLattice = false; unsigned int gmdRuns = 1, gmdSnapshots = 0; float gmdLatticeFraction = 0.0f;   // velocity gas
-    GasMDParams gmd; unsigned int gmdTrials = 1; unsigned long gmdTrialCool = 8000;
+    GasMDParams gmd; bool gmdNoRescale = false; unsigned int gmdTrials = 1; unsigned long gmdTrialCool = 8000;
     ParticleGasParams pg;
     bool useStaged = false; unsigned int stagedRuns = 1, scanSeeds = 2; float stagedFraction = 0.0f, scanSweeps = 5.0f;   // staged gas modelling
     float stRefineSweeps = 20.0f, stShare = 0.3f, stBand = 0.1f, stAddRemove = 0.1f, stHullRatio = 1.3f, stHullWeight = 0.0f, stAccept = 0.3f, stTempDrop = 1.0e-2f; int stPotential = 0;
@@ -251,7 +251,8 @@ int main(int argc, char** argv) {
             ("gmdCullConnected", po::bool_switch(&gmd.cullConnected), "velocity gas: block cull: also restore when the body has come apart")
             ("gmdSoftEnd", po::value<float>(&gmd.softEndBins)->default_value(gmd.softEndBins), "velocity gas (well): the soft radius shrinks over the cooling to 2 x this x bin width (0: off)")
             ("gmdWell", po::bool_switch(&gmd.well), "velocity gas: pair potential with a hard core (gmdMinRadiusBins) and a flat attractive well out to the soft radius (from the Porod volume and N)")
-            ("gmdRescale", po::bool_switch(&gmd.rescale), "velocity gas: the pair size follows the number of atoms (always filling the Porod volume) as add/remove change it; data weight and band refer to gmdFraction x Porod count")
+            ("gmdRescale", po::bool_switch(), "velocity gas: the pair size follows the number of atoms (always filling the Porod volume) as add/remove/cull change it; data weight and band refer to gmdFraction x Porod count. This is the default; the switch is kept for old command lines")
+            ("gmdNoRescale", po::bool_switch(&gmdNoRescale), "velocity gas: fixed pair size (from gmdFraction x Porod count, or gmdAtoms) instead of the default rescaling")
             ("gmdAtoms", po::value<unsigned int>(&gmd.atoms)->default_value(gmd.atoms), "velocity gas: number of atoms (0: gmdFraction x Porod count)")
             ("gmdMu", po::value<float>(&gmd.mu)->default_value(gmd.mu), "velocity gas: chemical potential for add/remove (well depths; > 0 favours adding)")
             ("gmdCoord", po::value<float>(&gmd.coordWeight)->default_value(gmd.coordWeight), "velocity gas: U-shaped coordination potential weight (well depths): atoms with fewer than gmdCoordMin smooth contacts are pushed to condense (0: off)")
@@ -347,6 +348,7 @@ int main(int argc, char** argv) {
         }
 
         if (useGasLattice) usePGas = true;
+        if (gmdNoRescale || gmd.latticeSize || gmd.radiusBins > 0) gmd.rescale = false;   // velocity gas: rescaling is the default; a fixed size given turns it off
 
         if (useGasMD && gmdLatticeFraction <= 0.0f){
             std::string prfile = datFiles[0];

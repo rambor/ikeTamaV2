@@ -67,7 +67,7 @@ struct GasMDParams {
     float softEndBins = 0.0f;     // > 0 (well potential): the soft radius shrinks over the cooling from its start to
                                   // 2 x this x bin width, whatever the number of atoms (0: off)
     bool well = false;            // pair potential: hard core (2 x minRadiusBins x bin width) + flat well out to d0 (soft radius)
-    bool rescale = false;
+    bool rescale = true;              // pair size follows N to fill the Porod volume (default; --gmdNoRescale for a fixed size)
     unsigned int rescaleSteps = 300;  // rescale: the pair size relaxes to its new value over about this many steps (1: at once)
     bool addInside = false;       // add moves may start from any atom (default: atoms with at most 8 contacts)
     float muStart = -1e9f;        // > -1e8: mu fades linearly from muStart to mu over the cooling         // the pair size follows the number of atoms (solid fills the Porod volume); data weight
