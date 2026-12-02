@@ -76,6 +76,13 @@ struct GasMDParams {
     unsigned int ladderStart = 0, ladderStep = 3;
     unsigned long ladderSteps = 0;
     float ladderT0 = 0.6f, ladderGrow = 1.0f;
+    // final cull (ladder): after the last level, one more stage at the data resolution with the atom size fixed at
+    // targetRadiusBins (no rescaling: the body thins rather than growing its atoms) and the cull on, finalCullFrac per cull
+    bool finalCull = false;
+    float finalCullFrac = 0.05f, finalCullTol = 0.2f;
+    // partner attraction scaled down while hot: x 1 / (1 + (T / partnerT)^2) (0: off); weak while the gas is a liquid,
+    // so the data rather than surface tension sets the outline, full strength as it freezes
+    float partnerT = 0.0f;
     bool cull = false;            // the cull protocol: interval coolSteps/60, anchored, tolerance 0.5, one body, start and cap
                                   // from targetRadiusBins (explicit cullEvery / cullTol still win)
     float finalRadiusBins = 0.0f; // after the cull (cullUntil): the pair size relaxes to 2 x this x bin width and stays fixed

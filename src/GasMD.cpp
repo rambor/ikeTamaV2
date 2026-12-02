@@ -882,6 +882,22 @@ GasMDResult GasMD::ladder(PofRData *data, GasMDParams params){
         if (q.verbose) printf("  LADDER level %zu done: %u atoms (clusters %u), smoothed score %.4E, Rg %.2f, hull %.2f Vp, %.0f s\n",
                               L + 1, last.finalN, last.clusters, last.smoothScore, last.rg, last.hullOverPorod, last.seconds);
     }
+    if (params.finalCull){
+        // thin at a fixed atom size: the cull removes atoms the data does not need instead of growing them
+        GasMDParams q = params;
+        q.channels = 0; q.kernel = 2; q.seed = params.seed + 7919*levels.size(); q.cull = true;
+        q.start = last.allPositions; q.atoms = (unsigned int)q.start.size(); q.coolSteps = lsteps; q.T0 = params.ladderT0; q.holdSteps = 0;
+        q.rescale = false; q.radiusBins = params.targetRadiusBins; q.cullFrac = params.finalCullFrac; q.cullTol = params.finalCullTol;
+        q.friction = std::max(params.friction, 0.5f); q.partnerT = 0.0f; q.melt = 0.0f;   // a controlled, cohesive anneal: no stirring
+        q.T0 = std::min(params.ladderT0, 0.3f);
+        if (q.verbose) printf("  LADDER final cull: %u atoms, size fixed at radius %.3f bin widths, %.0f%% per cull\n",
+                              q.atoms, (double)q.radiusBins, 100.0*q.cullFrac);
+        GasMD g(data, q);
+        last = g.run();
+        for (auto & sn : last.snapshots){ sn.step += offset; frames.push_back(sn); }
+        if (q.verbose) printf("  LADDER final cull done: %u atoms (clusters %u), smoothed score %.4E, Rg %.2f, hull %.2f Vp, %.0f s\n",
+                              last.finalN, last.clusters, last.smoothScore, last.rg, last.hullOverPorod, last.seconds);
+    }
     out = last; out.snapshots = frames;
     return out;
 }
@@ -1258,7 +1274,8 @@ GasMDResult GasMD::run(){
             updateBonds();
             const unsigned int biggest = updateCapture(p.capture > 0 ? (double)p.capture/s : 0.0);
             if (p.partners > 0){
-                if (cooling) updatePartners((step + 1) % p.partnerEvery < p.captureEvery, (double)p.partnerForce/s);
+                const double pw = p.partnerT > 0 ? 1.0/(1.0 + (T/p.partnerT)*(T/p.partnerT)) : 1.0;   // weak while hot
+                if (cooling) updatePartners((step + 1) % p.partnerEvery < p.captureEvery, (double)p.partnerForce*pw/s);
                 else if (refining && p.partnerRefine > 0) updatePartners((step + 1) % p.partnerEvery < p.captureEvery, (double)p.partnerForce*p.partnerRefine/s);
                 else if (!fPart.empty()){ fPart.clear(); partnerIdx.clear(); }
             }
