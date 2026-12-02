@@ -106,6 +106,8 @@ struct GasMDParams {
     bool pilot = false;           // stop after the cooling (no refinement, no quench): records the score trace
     // sawtooth cooling: the cooling is split into sawCycles cycles; cycle c jumps to T0 x sawDecay^c and cools to T1
     // (geometrically), so each reheat is gentler than the last (0 or 1: a single cooling)
+    float melt = 0.0f;            // melt-then-freeze: the first melt share of the cooling is held at T0 (a liquid: the atoms swap
+                                  // neighbours), the rest cools geometrically to T1 (0: cool from the start)
     unsigned int sawCycles = 0;
     float sawDecay = 0.85f;
     float T0 = 2.0f;              // starting temperature (Lennard-Jones units: well depth = 1)

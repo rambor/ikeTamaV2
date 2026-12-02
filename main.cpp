@@ -248,6 +248,7 @@ int main(int argc, char** argv) {
             ("gmdLadderGrow", po::value<float>(&gmd.ladderGrow)->default_value(gmd.ladderGrow), "velocity gas: ladder: each later level starts with this x its cap (new beads next to the last model's)")
             ("gmdRegrow", po::bool_switch(&gmd.regrow), "velocity gas: once at the cap, each cull puts the same number of new atoms back (one pair spacing from random atoms, where there is room) and is kept if log S is no worse than gmdRegrowTol")
             ("gmdRegrowTol", po::value<float>(&gmd.regrowTol)->default_value(gmd.regrowTol), "velocity gas: regrow: largest allowed rise of the averaged log S")
+            ("gmdMelt", po::value<float>(&gmd.melt)->default_value(gmd.melt), "velocity gas: hold this share of the cooling at the starting temperature (a liquid), then cool over the rest (ladder: every level, at gmdLadderT0)")
             ("gmdFinalRadiusBins", po::value<float>(&gmd.finalRadiusBins)->default_value(gmd.finalRadiusBins), "velocity gas: after the cull the pair size relaxes to 2 x this x bin width and stays fixed for the equilibration and refinement (0.495: diameter 0.99 bin width); 0: off")
             ("gmdRescaleSteps", po::value<unsigned int>(&gmd.rescaleSteps)->default_value(gmd.rescaleSteps), "velocity gas: rescale: steps over which the pair size relaxes to its new value (1: at once)")
             ("gmdAddInside", po::bool_switch(&gmd.addInside), "velocity gas: add moves may start from any atom, not only surface atoms")

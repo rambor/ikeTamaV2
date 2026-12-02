@@ -852,6 +852,7 @@ GasMDResult GasMD::ladder(PofRData *data, GasMDParams params){
     for (size_t L = 0; L < levels.size(); L++){
         GasMDParams q = params;
         q.channels = (float)levels[L]; q.kernel = 2; q.seed = params.seed + 7919*L; q.cull = true;
+        if (L == 0) q.melt = 0.0f;                                        // the first level condenses from a gas: no melt hold
         const double bw = levels[L] > 0 ? dmax/levels[L] : bwData;
         if (L > 0){
             // fill up the last model to ladderGrow x this level's cap
@@ -1174,7 +1175,10 @@ GasMDResult GasMD::run(){
                 if (p.verbose && st == c*Lc && c > 0 && (step == 0 || clock(step - 1) != st))
                     printf("  SAWTOOTH  cycle %lu of %u: reheat to T %.3f (step %lu)\n", c + 1, p.sawCycles, Tp, step);
             }
-            else T = p.T0*std::pow((double)p.T1/p.T0, (double)clock(step)/p.coolSteps);
+            else {
+                const double u = (double)clock(step)/p.coolSteps, m = std::min(0.95, std::max(0.0, (double)p.melt));
+                T = u < m ? p.T0 : p.T0*std::pow((double)p.T1/p.T0, (u - m)/(1.0 - m));   // melt: hold at T0 first
+            }
         }
         if (holdLen && step == hStart && p.verbose)
             printf("  TRANSITION HOLD  %lu steps at T %.4f (from step %lu of the cooling)\n", holdLen, T, hStart);
