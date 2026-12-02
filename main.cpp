@@ -249,6 +249,8 @@ int main(int argc, char** argv) {
             ("gmdRegrow", po::bool_switch(&gmd.regrow), "velocity gas: once at the cap, each cull puts the same number of new atoms back (one pair spacing from random atoms, where there is room) and is kept if log S is no worse than gmdRegrowTol")
             ("gmdRegrowTol", po::value<float>(&gmd.regrowTol)->default_value(gmd.regrowTol), "velocity gas: regrow: largest allowed rise of the averaged log S")
             ("gmdMelt", po::value<float>(&gmd.melt)->default_value(gmd.melt), "velocity gas: hold this share of the cooling at the starting temperature (a liquid), then cool over the rest (ladder: every level, at gmdLadderT0)")
+            ("gmdLadderCullLast", po::value<unsigned int>(&gmd.ladderCullLast)->default_value(gmd.ladderCullLast), "velocity gas: ladder: in the last this many levels, fix the atom size and let the cull thin the body by the data (0: off)")
+            ("gmdLadderCullFrom", po::value<float>(&gmd.ladderCullFrom)->default_value(gmd.ladderCullFrom), "velocity gas: late cull: start culling at this share of each level's cooling (the fit reference is taken there)")
             ("gmdFinalCull", po::bool_switch(&gmd.finalCull), "velocity gas: ladder: after the last level, cull at a fixed atom size (gmdTargetRadiusBins, no rescaling) so the body thins to what the data needs")
             ("gmdFinalCullFrac", po::value<float>(&gmd.finalCullFrac)->default_value(gmd.finalCullFrac), "velocity gas: final cull: share of the atoms removed per cull")
             ("gmdFinalCullTol", po::value<float>(&gmd.finalCullTol)->default_value(gmd.finalCullTol), "velocity gas: final cull: largest allowed rise of the averaged log S over the full set")

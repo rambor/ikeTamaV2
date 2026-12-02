@@ -78,6 +78,11 @@ struct GasMDParams {
     float ladderT0 = 0.6f, ladderGrow = 1.0f;
     // final cull (ladder): after the last level, one more stage at the data resolution with the atom size fixed at
     // targetRadiusBins (no rescaling: the body thins rather than growing its atoms) and the cull on, finalCullFrac per cull
+    // late cull (ladder): in the last ladderCullLast levels the atom size is fixed at targetRadiusBins (no rescaling) and
+    // the cull thins the body by the data, from ladderCullFrom of each level's cooling (cold enough that the fit
+    // reference is not a warm one), finalCullFrac per cull, kept within finalCullTol; the next level keeps the thinning
+    unsigned int ladderCullLast = 0;
+    float ladderCullFrom = 0.5f;
     bool finalCull = false;
     float finalCullFrac = 0.05f, finalCullTol = 0.2f;
     // partner attraction scaled down while hot: x 1 / (1 + (T / partnerT)^2) (0: off); weak while the gas is a liquid,

@@ -849,6 +849,7 @@ GasMDResult GasMD::ladder(PofRData *data, GasMDParams params){
     std::uniform_real_distribution<double> U(0.0, 1.0);
     std::normal_distribution<double> G(0.0, 1.0);
     GasMDResult last, out; std::vector<GasMDSnapshot> frames; unsigned long offset = 0;
+    double lastCap = 0;
     for (size_t L = 0; L < levels.size(); L++){
         GasMDParams q = params;
         q.channels = (float)levels[L]; q.kernel = 2; q.seed = params.seed + 7919*L; q.cull = true;
@@ -858,7 +859,10 @@ GasMDResult GasMD::ladder(PofRData *data, GasMDParams params){
             // fill up the last model to ladderGrow x this level's cap
             const double dT = 2.0*q.targetRadiusBins*bw/q.atomScale;
             const unsigned int cap = (unsigned int)std::max(4l, std::lround(std::sqrt(2.0)*vp/(dT*dT*dT)));
-            const unsigned int want = std::max((unsigned int)last.allPositions.size(), (unsigned int)std::lround(q.ladderGrow*cap));
+            // a thinned last level keeps its share of its cap (late cull): fill to the same share of this cap
+            const double share = lastCap ? std::min(1.0, (double)last.allPositions.size()/lastCap) : 1.0;
+            const unsigned int want = std::max((unsigned int)last.allPositions.size(), (unsigned int)std::lround(q.ladderGrow*share*cap));
+            lastCap = cap;
             const double d = q.atomScale*std::cbrt(std::sqrt(2.0)*vp/want), dmin2 = 0.8*0.8*d*d;
             std::vector<std::array<float,3>> P = last.allPositions;
             for (unsigned int tries = 0; P.size() < want && tries < 200u*want; tries++){
@@ -870,6 +874,13 @@ GasMDResult GasMD::ladder(PofRData *data, GasMDParams params){
                 if (clear) P.push_back(b);
             }
             q.start = P; q.atoms = (unsigned int)P.size(); q.coolSteps = lsteps; q.T0 = params.ladderT0; q.holdSteps = 0;
+        }
+        if (params.ladderCullLast > 0 && L + params.ladderCullLast >= levels.size() && L > 0){
+            // late cull: fixed atom size, the cull thins by the data from a cold reference
+            q.rescale = false; q.radiusBins = params.targetRadiusBins;
+            q.cullFrom = params.ladderCullFrom; q.cullFrac = params.finalCullFrac; q.cullTol = params.finalCullTol;
+            if (q.verbose) printf("  LADDER level %zu: late cull (size fixed at radius %.3f bin widths, from %.0f%% of the cooling)\n",
+                                  L + 1, (double)q.radiusBins, 100.0*q.cullFrom);
         }
         if (q.verbose) printf("  LADDER level %zu of %zu: %s (bin width %.3f A)%s\n", L + 1, levels.size(),
                               levels[L] > 0 ? (std::to_string((int)levels[L]) + " channels").c_str() : "data resolution", bw,
