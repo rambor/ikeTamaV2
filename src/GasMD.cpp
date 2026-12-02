@@ -1091,7 +1091,8 @@ GasMDResult GasMD::run(){
     // block cull: every cullEvery steps (within cullFrom..cullUntil of the cooling) remove a random cullFrac of the
     // atoms at once; after the next interval keep it if the fit (log S averaged over the second half of the
     // interval) is no worse than cullTol, else restore the state saved before the cull
-    bool cullPending = false, haveBefore = false, cRegrow = false; double sBefore = 0.0, lnSum = 0.0; unsigned long lnCnt = 0;
+    bool cullPending = false, haveBefore = false, cRegrow = false, cBubble = false;
+    unsigned int bubbleLeft = 0; double bubC[3] = {0, 0, 0}; double sBefore = 0.0, lnSum = 0.0; unsigned long lnCnt = 0;
     std::vector<double> cX, cV, cW; unsigned int cN = 0; double cD0 = d0, cD0T = d0; unsigned int cK = 0;
     std::uniform_real_distribution<double> cullU(0.0, 1.0);
     auto cullCheck = [&](unsigned long step, bool cooling){
@@ -1104,12 +1105,13 @@ GasMDResult GasMD::run(){
         if (cullPending){
             bool split = false;
             if (p.cullConnected){ std::vector<int> lab; std::vector<unsigned int> ct; split = clusterLabels(lab, ct) > 1; }
-            const double tol = cRegrow ? p.regrowTol : p.cullTol;
+            const double tol = cBubble ? p.bubbleTol : cRegrow ? p.regrowTol : p.cullTol;
             if (split || avg - sBefore > tol){                    // worse, or the body came apart: restore
                 x = cX; v = cV; wgt = cW; n = cN; d0Target = cD0T; setSize(cD0);
-                if (cRegrow) res.regrowRejected++; else { res.cullRejected++; removed -= cK; }
+                if (cBubble) res.bubbleRejected++; else if (cRegrow) res.regrowRejected++; else { res.cullRejected++; removed -= cK; }
                 changed = true;
-            } else if (cRegrow){ sBefore = avg; res.regrowAccepted++; res.regrown += cK; }   // same N: the reference moves on
+            } else if (cBubble){ sBefore = avg; res.bubbleAccepted++; }
+            else if (cRegrow){ sBefore = avg; res.regrowAccepted++; res.regrown += cK; }   // same N: the reference moves on
             else { if (!p.cullAnchor) sBefore = avg; res.cullAccepted++; res.culled += cK; }   // anchor: keep the reference of the full set
             cullPending = false;
         }
@@ -1118,9 +1120,18 @@ GasMDResult GasMD::run(){
         unsigned int k = std::max(1u, (unsigned int)std::lround(p.cullFrac*n));
         const unsigned int floorN = std::max({4u, p.cullMin, nTarget});      // nTarget: the pair size may not pass the target radius
         if (n > floorN) k = std::min(k, n - floorN);
-        cRegrow = p.regrow && !(n >= k + floorN && n > floorN);   // nothing left to cull: cull and regrow instead
+        const bool nothingToCull = !(n >= k + floorN && n > floorN);
+        cBubble = p.bubble && nothingToCull;                       // nothing left to cull: a degassing bubble instead
+        cRegrow = !cBubble && p.regrow && nothingToCull;           // or: cull and regrow
         if (cRegrow) k = std::max(1u, (unsigned int)std::lround(p.cullFrac*n));
-        if (cooling && haveBefore && u >= p.cullFrom && u < p.cullUntil && (cRegrow ? n >= k + 4 : n >= k + floorN)){
+        if (cBubble && cooling && haveBefore && u >= p.cullFrom && u < p.cullUntil){
+            cX = x; cV = v; cW = wgt; cN = n; cD0 = d0; cD0T = d0Target; cK = 0;
+            const unsigned int a = (unsigned int)(cullU(gen)*n) % n;
+            for (int q = 0; q < 3; q++) bubC[q] = x[3*a+q];
+            bubbleLeft = p.bubbleSteps; cullPending = true;
+            return;
+        }
+        if (!cBubble && cooling && haveBefore && u >= p.cullFrom && u < p.cullUntil && (cRegrow ? n >= k + 4 : n >= k + floorN)){
             cX = x; cV = v; cW = wgt; cN = n; cD0 = d0; cD0T = d0Target; cK = k;
             std::vector<unsigned int> idx(n); for (unsigned int i = 0; i < n; i++) idx[i] = i;
             for (unsigned int m = 0; m < k; m++){ const unsigned int j = m + (unsigned int)(cullU(gen)*(n - m)) % (n - m); std::swap(idx[m], idx[j]); }
@@ -1338,6 +1349,17 @@ GasMDResult GasMD::run(){
             updateBonds(); forces(); computeData();
         }
         cullCheck(step, cooling);
+        if (bubbleLeft > 0){
+            // degassing bubble: push the atoms near the centre radially outward (a kick per step, unit mass)
+            const double R = p.bubbleRadius*d0, R2 = R*R, kick = (double)p.bubbleForce/s*dt;
+            for (unsigned int i = 0; i < n; i++){
+                const double dx = x[3*i] - bubC[0], dy = x[3*i+1] - bubC[1], dz = x[3*i+2] - bubC[2], r2 = dx*dx + dy*dy + dz*dz;
+                if (r2 >= R2 || r2 < 1e-12) continue;
+                const double r = std::sqrt(r2), f = kick*(1.0 - r/R)/r;
+                v[3*i] += f*dx; v[3*i+1] += f*dy; v[3*i+2] += f*dz;
+            }
+            bubbleLeft--;
+        }
         if ((step + 1) % 100 == 0) removeDrift();
 
         if (snapEvery && step % snapEvery == 0) record(step, T);
@@ -1355,6 +1377,7 @@ GasMDResult GasMD::run(){
     if (snapEvery) record(total, 0.0);
     res.added = added; res.removed = removed;
     if (p.cullEvery && p.verbose) printf("  CULL  accepted %u, rejected %u, atoms culled %u\n", res.cullAccepted, res.cullRejected, res.culled);
+    if (p.bubble && p.verbose) printf("  BUBBLES  accepted %u, rejected %u\n", res.bubbleAccepted, res.bubbleRejected);
     if (p.regrow && p.verbose) printf("  REGROW  accepted %u, rejected %u, atoms moved %u\n", res.regrowAccepted, res.regrowRejected, res.regrown);
     res.d0 = d0; res.s = s;
     if (holdLen){ res.transT = p.transT; res.transStep = hStart; }

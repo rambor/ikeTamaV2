@@ -83,6 +83,13 @@ struct GasMDParams {
     // partner attraction scaled down while hot: x 1 / (1 + (T / partnerT)^2) (0: off); weak while the gas is a liquid,
     // so the data rather than surface tension sets the outline, full strength as it freezes
     float partnerT = 0.0f;
+    // degassing bubbles: in the cull window, when there is nothing to cull, every cullEvery steps a bubble forms at a
+    // random atom: for bubbleSteps steps every atom within bubbleRadius x d0 is pushed radially outward with
+    // bubbleForce x (1 - r/R) (well depths / s); the result is kept if the averaged log S is no worse than bubbleTol above
+    // the last kept state, else restored
+    bool bubble = false;
+    float bubbleRadius = 2.5f, bubbleForce = 20.0f, bubbleTol = 0.1f;
+    unsigned int bubbleSteps = 50;
     bool cull = false;            // the cull protocol: interval coolSteps/60, anchored, tolerance 0.5, one body, start and cap
                                   // from targetRadiusBins (explicit cullEvery / cullTol still win)
     float finalRadiusBins = 0.0f; // after the cull (cullUntil): the pair size relaxes to 2 x this x bin width and stays fixed
@@ -236,7 +243,7 @@ struct GasMDResult {
     unsigned int bins = 0;
     std::vector<unsigned int> contactHistogram;
     std::vector<GasMDSnapshot> snapshots;
-    unsigned int cullAccepted = 0, cullRejected = 0, culled = 0, regrowAccepted = 0, regrowRejected = 0, regrown = 0;
+    unsigned int cullAccepted = 0, cullRejected = 0, culled = 0, regrowAccepted = 0, regrowRejected = 0, regrown = 0, bubbleAccepted = 0, bubbleRejected = 0;
     std::vector<std::array<double,3>> trace;    // cooling: (step, T, smoothed score S) every 20 steps
     double transT = 0, transHigh = 0, transLow = 0;   // transition hold: temperature, log10 S plateaus above and below it
     unsigned long transStep = 0;                // step of the cooling clock at which the hold started
