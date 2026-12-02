@@ -257,6 +257,7 @@ int main(int argc, char** argv) {
             ("gmdBubbleRadius", po::value<float>(&gmd.bubbleRadius)->default_value(gmd.bubbleRadius), "velocity gas: bubble radius, x the pair size")
             ("gmdBubbleForce", po::value<float>(&gmd.bubbleForce)->default_value(gmd.bubbleForce), "velocity gas: bubble push at the centre, well depths / s (falls linearly to 0 at the radius)")
             ("gmdBubbleSteps", po::value<unsigned int>(&gmd.bubbleSteps)->default_value(gmd.bubbleSteps), "velocity gas: steps the bubble pushes")
+            ("gmdBubblePer", po::value<unsigned int>(&gmd.bubblePer)->default_value(gmd.bubblePer), "velocity gas: bubbles per event = ceil(N / this), so they come more often as the atoms grow (0: one per event)")
             ("gmdBubbleTol", po::value<float>(&gmd.bubbleTol)->default_value(gmd.bubbleTol), "velocity gas: bubble: largest allowed rise of the averaged log S")
             ("gmdFinalRadiusBins", po::value<float>(&gmd.finalRadiusBins)->default_value(gmd.finalRadiusBins), "velocity gas: after the cull the pair size relaxes to 2 x this x bin width and stays fixed for the equilibration and refinement (0.495: diameter 0.99 bin width); 0: off")
             ("gmdRescaleSteps", po::value<unsigned int>(&gmd.rescaleSteps)->default_value(gmd.rescaleSteps), "velocity gas: rescale: steps over which the pair size relaxes to its new value (1: at once)")

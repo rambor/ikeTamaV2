@@ -90,6 +90,8 @@ struct GasMDParams {
     bool bubble = false;
     float bubbleRadius = 2.5f, bubbleForce = 20.0f, bubbleTol = 0.1f;
     unsigned int bubbleSteps = 50;
+    unsigned int bubblePer = 0;   // bubbles per event = ceil(N / bubblePer) at random atoms, so the frequency grows with the
+                                  // atom count (0: one bubble per event)
     bool cull = false;            // the cull protocol: interval coolSteps/60, anchored, tolerance 0.5, one body, start and cap
                                   // from targetRadiusBins (explicit cullEvery / cullTol still win)
     float finalRadiusBins = 0.0f; // after the cull (cullUntil): the pair size relaxes to 2 x this x bin width and stays fixed
@@ -243,7 +245,7 @@ struct GasMDResult {
     unsigned int bins = 0;
     std::vector<unsigned int> contactHistogram;
     std::vector<GasMDSnapshot> snapshots;
-    unsigned int cullAccepted = 0, cullRejected = 0, culled = 0, regrowAccepted = 0, regrowRejected = 0, regrown = 0, bubbleAccepted = 0, bubbleRejected = 0;
+    unsigned int cullAccepted = 0, cullRejected = 0, culled = 0, regrowAccepted = 0, regrowRejected = 0, regrown = 0, bubbleAccepted = 0, bubbleRejected = 0, bubbles = 0;
     std::vector<std::array<double,3>> trace;    // cooling: (step, T, smoothed score S) every 20 steps
     double transT = 0, transHigh = 0, transLow = 0;   // transition hold: temperature, log10 S plateaus above and below it
     unsigned long transStep = 0;                // step of the cooling clock at which the hold started
