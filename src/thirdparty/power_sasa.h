@@ -86,8 +86,8 @@ public:
 		Resize_NA();
 	}
 
-	void add_more(const PDCoord& position, const PDFloat& radius,const int near) {
-		power_diagram->addMore(position,radius,near);
+	void add_more(const PDCoord& position, const PDFloat& radius,const int nearIndex) {
+		power_diagram->addMore(position,radius,nearIndex);
 		Resize_NA();
 	}
 	void revert() {power_diagram->revert();}

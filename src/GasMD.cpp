@@ -642,16 +642,16 @@ unsigned int GasMD::exchangeMoves(double T, std::vector<double> & h, unsigned in
             const unsigned int i = loose[(size_t)(uni(gen)*loose.size()) % loose.size()];
             if (p.exchangeConnected){                                   // keep the body connected: no removal that splits it
                 const double rc2 = (double)p.contactRange*d0*(double)p.contactRange*d0;
-                auto near = [&](unsigned int a2, unsigned int b2){
+                auto isNear = [&](unsigned int a2, unsigned int b2){
                     const double dx = x[3*a2]-x[3*b2], dy = x[3*a2+1]-x[3*b2+1], dz = x[3*a2+2]-x[3*b2+2];
                     return dx*dx + dy*dy + dz*dz < rc2; };
                 std::vector<unsigned int> nbr, members;
-                for (unsigned int j = 0; j < n; j++) if (j != i && label[j] == label[i]){ members.push_back(j); if (near(i, j)) nbr.push_back(j); }
+                for (unsigned int j = 0; j < n; j++) if (j != i && label[j] == label[i]){ members.push_back(j); if (isNear(i, j)) nbr.push_back(j); }
                 if (nbr.size() >= 2){
                     std::vector<char> seen(n, 0); std::vector<unsigned int> stack{nbr[0]}; seen[nbr[0]] = 1; size_t reached = 1;
                     while (!stack.empty()){
                         const unsigned int c = stack.back(); stack.pop_back();
-                        for (unsigned int j : members) if (!seen[j] && near(c, j)){ seen[j] = 1; reached++; stack.push_back(j); }
+                        for (unsigned int j : members) if (!seen[j] && isNear(c, j)){ seen[j] = 1; reached++; stack.push_back(j); }
                     }
                     if (reached < members.size()){ exSplit++; continue; }
                 }

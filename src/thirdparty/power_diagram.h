@@ -526,9 +526,9 @@ template <typename Pos_iterator, typename Strength_iterator, typename BondTo_ite
 			FillAllZeroPoints(nRevertVertices,nRevertZeros);
 	}
 
-	void addMore(const PDCoord& pos,const PDFloat& radius,const int near)
+	void addMore(const PDCoord& pos,const PDFloat& radius,const int nearIndex)
 	{
-		addMore(&pos,&radius,near);
+		addMore(&pos,&radius,nearIndex);
 	}
 
 	static void make_inputfile(std::vector<PDCoord> const& position,std::vector<PDFloat> const& power)

@@ -135,9 +135,9 @@ Refiner::Refiner(const std::vector<V3> &beadsIn, const Data &data, const Options
         #pragma omp parallel for schedule(dynamic, 64)
         for (int g=0; g<(int)grid.size(); g++){
             // same terms as a full loop over the beads, summed in bead order
-            std::vector<int> near; bh.forNear(grid[g], [&](int j){ near.push_back(j); });
-            std::sort(near.begin(), near.end());
-            double s=0; for (int j : near){ double r2=d2(grid[g],beads[j]); if (r2 < cut2) s += std::exp(-r2/(2*sig*sig)); }
+            std::vector<int> nearby; bh.forNear(grid[g], [&](int j){ nearby.push_back(j); });
+            std::sort(nearby.begin(), nearby.end());
+            double s=0; for (int j : nearby){ double r2=d2(grid[g],beads[j]); if (r2 < cut2) s += std::exp(-r2/(2*sig*sig)); }
             kde[g]=s;
         }
     }
@@ -167,9 +167,9 @@ Refiner::Refiner(const std::vector<V3> &beadsIn, const Data &data, const Options
     {
         CellHash ph(pts, 1.01*a);
         for (int i=0;i<M;i++){
-            std::vector<int> near; ph.forNear(pts[i], [&](int j){ if (j!=i && d2(pts[i],pts[j]) < 1.01*a*a) near.push_back(j); });
-            std::sort(near.begin(), near.end());
-            for (int j : near) if (nnbr[i] < 12) nbr[i][nnbr[i]++] = j;
+            std::vector<int> nearby; ph.forNear(pts[i], [&](int j){ if (j!=i && d2(pts[i],pts[j]) < 1.01*a*a) nearby.push_back(j); });
+            std::sort(nearby.begin(), nearby.end());
+            for (int j : nearby) if (nnbr[i] < 12) nbr[i][nnbr[i]++] = j;
         }
     }
     // distance shells: key = round(3 d^2/a^2); exact lattice shells closer than opt.shellMerge are merged

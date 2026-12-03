@@ -15,7 +15,7 @@ SET(SASTOOLS_INCLUDE_DIRS $ENV{HOME}/usr/local/include)
 SET(SASTOOLS_LIB_DIR $ENV{HOME}/usr/local/lib)
 # set location of QHULL libs (same, installed in home directory but build directory)
 set(QHULL_LOCALE "$ENV{HOME}/libs/qhull-master")
-SET(QHULL_INCLUDE_DIRS ${QHULL_LOCALE}/src ${QHULL_LOCALE}/src/libqhull ${QHULL_LOCALE}/src/libqhullcpp)
+SET(QHULL_INCLUDE_DIRS ${QHULL_LOCALE}/src)
 
 # No Boost: standard C++17 only (command line: src/CommandLine.h; regex/filesystem: std)
 
