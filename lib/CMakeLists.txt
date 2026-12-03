@@ -1,5 +1,5 @@
 project(Google_tests)
-
+cmake_minimum_required(VERSION 3.14)
 macro(addToIt name)
 
     if(EXISTS "${TEST_DIR}/${name}.cpp")
