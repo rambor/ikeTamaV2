@@ -32,9 +32,9 @@ using namespace std::regex_constants;
 namespace po = cli;      // command-line options (src/CommandLine.h, same interface as boost::program_options)
 
 namespace {
-    const size_t ERROR_IN_COMMAND_LINE = 1;
+    const size_t EXIT_COMMAND_LINE_ERROR = 1;
     const size_t SUCCESS = 0;
-    const size_t ERROR_UNHANDLED_EXCEPTION = 2;
+    const size_t EXIT_UNHANDLED_ERROR  = 2;
 }
 
 bool fileExists(const std::string& file) {
@@ -367,7 +367,7 @@ int main(int argc, char** argv) {
         if (vm["dat"].empty()){
             std::cout << "**********************************" << std::endl;
             std::cout << " => NO DAT FILE LOADED or DETECTED" << std::endl;
-            return ERROR_IN_COMMAND_LINE;
+            return EXIT_COMMAND_LINE_ERROR ;
         }
 
         if (useGasLattice) usePGas = true;
@@ -815,7 +815,7 @@ int main(int argc, char** argv) {
                     * use this damfilt/damstart model as input for refined.
                     */
 //                    if (!mainAnneal.initializeModelToRefine(&model, mainDataset, prefix, seedFile)) {
-//                        return ERROR_UNHANDLED_EXCEPTION;
+//                        return EXIT_UNHANDLED_ERROR;
 //                    }
 //                    mainAnneal.refineHomogenousBodyASAHybridDirect(&model, mainDataset, prefix);
 
@@ -827,11 +827,11 @@ int main(int argc, char** argv) {
                     if (useStaged) return runStaged(model);
                     if (usePGas){
                         mainAnneal.setGasAddRemove(pgasAddRemove);
-                        if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return ERROR_UNHANDLED_EXCEPTION;
+                        if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return EXIT_UNHANDLED_ERROR;
                     } else {
                         if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
                                      : mainAnneal.createInitialModelCVXHullDirect(&model, mainDataset, nameTo))) {
-                            return ERROR_UNHANDLED_EXCEPTION;
+                            return EXIT_UNHANDLED_ERROR;
                         }
                         mainAnneal.refineHomogenousBodyASAHybridDirect(&model, mainDataset, prefix);
                     }
@@ -853,7 +853,7 @@ int main(int argc, char** argv) {
                 } else {
 
 //                    if (!mainAnneal.createInitialModelSymmetryX(&model, mainDataset)) {
-//                        return ERROR_UNHANDLED_EXCEPTION;
+//                        return EXIT_UNHANDLED_ERROR;
 //                    }
 //
 //                    mainAnneal.estimateInterSubUnitDistancesX(&model, mainDataset);
@@ -864,7 +864,7 @@ int main(int argc, char** argv) {
             }  else if (useHelical) {
 
 //                if (!mainAnneal.createInitialModelHelicalSymmetry(&model, mainDataset)) {
-//                    return ERROR_UNHANDLED_EXCEPTION;
+//                    return EXIT_UNHANDLED_ERROR;
 //                }
 //
 //                mainAnneal.refineSymModelHelical(&model, mainDataset, prefix);
@@ -900,7 +900,7 @@ int main(int argc, char** argv) {
                          */
 
                         if (!mainAnneal.initializeModelToRefineSym(&model, mainDataset, prefix, seedFile)) {
-                            return ERROR_UNHANDLED_EXCEPTION;
+                            return EXIT_UNHANDLED_ERROR;
                         }
 
                         // make masked universe from input seed and run refineSymModel
@@ -911,7 +911,7 @@ int main(int argc, char** argv) {
                         if (neighborContactMin > 4) mainAnneal.setInterfaceRequirement(neighborContactMin, mu);
 
                         if (!mainAnneal.createInitialModelSymmetry(&model, mainDataset)) {
-                            return ERROR_UNHANDLED_EXCEPTION;
+                            return EXIT_UNHANDLED_ERROR;
                         }
 
                         mainAnneal.refineSymModel(&model, mainDataset, prefix);
@@ -936,7 +936,7 @@ int main(int argc, char** argv) {
                         * use this damfilt/damstart model as input for refined.
                         */
 //                        if (!mainAnneal.initializeModelToRefine(&model, mainDataset, prefix, seedFile)){
-//                            return ERROR_UNHANDLED_EXCEPTION;
+//                            return EXIT_UNHANDLED_ERROR;
 //                        }
 //
 //                        mainAnneal.refineHomogenousBodyInputEx(&model, mainDataset, prefix);
@@ -966,11 +966,11 @@ exit(0);
                     if (useStaged) return runStaged(model);
                             if (usePGas){
                                 mainAnneal.setGasAddRemove(pgasAddRemove);
-                                if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return ERROR_UNHANDLED_EXCEPTION;
+                                if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return EXIT_UNHANDLED_ERROR;
                             } else {
                                 if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
                                              : mainAnneal.createInitialModelCVXHull(&model, mainDataset, nameTo))){
-                                    return ERROR_UNHANDLED_EXCEPTION;
+                                    return EXIT_UNHANDLED_ERROR;
                                 }
                                 mainAnneal.refineHomogenousBodyASAHybridEx(&model, mainDataset, prefix);
                             }
@@ -988,16 +988,15 @@ exit(0);
 
             // validate multiphase file format
             return 1;
-
         }
 
 
     } catch (po::required_option& e){
         std::cerr << "ERROR: " << e.what() << std::endl << std::endl;
-        return ERROR_IN_COMMAND_LINE;
+        return EXIT_COMMAND_LINE_ERROR;
     } catch (po::error& e){
         std::cerr << "ERROR: " << e.what() << std::endl << std::endl;
-        return ERROR_IN_COMMAND_LINE;
+        return EXIT_COMMAND_LINE_ERROR;
     } catch (const std::invalid_argument& e){
         std::cerr << "ERROR: " << e.what() << std::endl << std::endl;
         std::cerr<<"Type "<<typeid(e).name()<<std::endl;
