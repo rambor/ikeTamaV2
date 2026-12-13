@@ -729,7 +729,8 @@ std::string Anneal::refineHomogenousBodyASAHybridDirect(PointSetModel *pModel, P
 
             // find new position weighted by connectivity, fewer connections has higher probability
             unsigned int originalSwap2Value = noNeigborIndex;
-            for(auto & select : selections){ // array indices max value is workingLimit
+            for(unsigned int s=0; s<workingLimit; s++){ // a lattice neighbour of a bead in the model (as SinglePhase.cpp)
+                unsigned int select = bead_indices[selections[s]];
                 originalSwap2Value = getUseableNeighborFromSet(&beads_in_use_tree, pModel, select, gen);
                 //originalSwap2Value = getUseableNeighborWeighted(&beads_in_use_tree, pModel, bead_indices[select], gen);
                 if (originalSwap2Value != noNeigborIndex && originalSwap2Value != swap1 && select != swap1){
