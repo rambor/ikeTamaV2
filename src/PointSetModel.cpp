@@ -744,7 +744,9 @@ void PointSetModel::createDistancesAndConvertToSphericalCoordinates(){
 
     vector3 diff;
 
-    totalDistances = ( ((unsigned long int)number_of_beads*(number_of_beads-1)) / 2);
+    // 64-bit: unsigned long is 32-bit on Windows, and n(n-1) wraps from n = 65537 (30S at 15 channels: 76859 beads)
+    const unsigned long long pairs = (unsigned long long)number_of_beads*(number_of_beads - 1)/2;
+    totalDistances = (unsigned long int)std::min<unsigned long long>(pairs, std::numeric_limits<unsigned long int>::max());
 
     logger("TOTAL DISTANCES",std::to_string(totalDistances));
     logger("MAX MEMORY",std::to_string(bead_indices.max_size()));
@@ -764,7 +766,8 @@ void PointSetModel::createDistancesAndConvertToSphericalCoordinates(){
 
     try{
 
-        if (totalDistances > std::numeric_limits<unsigned int>::max() || (sizeOfNeighborhood*number_of_beads > std::numeric_limits<int>::max())){
+        // stored bins are indexed with 32-bit row*(row+1)/2 (Anneal addToPr etc.): only while n(n-1) fits in 32 bits
+        if (2*pairs > std::numeric_limits<unsigned int>::max() || ((unsigned long long)sizeOfNeighborhood*number_of_beads > std::numeric_limits<int>::max())){
 //        if (true){
 
             // distances and bins can't not be precalculated

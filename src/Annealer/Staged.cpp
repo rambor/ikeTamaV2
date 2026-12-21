@@ -13,16 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// Staged gas modelling (ikeTama --staged).
+// Lattice refinement of a given body (the hybrid's later levels, ikeTama --gasMD).
 //
-// Stage 1, scanGasFraction: the bead count. D_KL compares the shape of P(r), not its scale, so it only bounds the
-// bead count from below: a shape needs a minimum number of beads to be represented (25 bp DNA ~0.5-0.6 x the Porod
-// count), compact particles fit equally well from 0.3 x up. Short gas models at fixed fractions of the Porod count
-// give D_KL against the fraction; the chosen fraction is the sparsest on the plateau (D_KL within 2x of the best)
-// plus one step, and at least 0.6 x (the dry volume is 0.58-0.64 x the Porod volume for DNA, BSA and 30S). Sparse
-// models scatter more run to run, but the consensus of many runs matches known structures as well or better.
-//
-// Stage 2, refineGasModel: low-temperature anneal of a gas model (createModelPseudoGas at the chosen fraction):
+// refineGasModel: low-temperature anneal of a lattice model (seeded by seedLatticeFromPositions from the last level):
 //   E = D_KL + wC x <contact potential> + pull x u^2 + hull penalty,  one body enforced (moves that split it rejected)
 //   u = (N - N*)/(band N*), N kept within (1 +- band) N*; hull penalty refineHullWeight dKL ((V/(refineHullRatio Vp) - 1)/0.05)^2
 //   above the cap (refineHullWeight = 0: none; the contact potential then alone keeps the body free of fringe).
@@ -43,43 +36,17 @@ namespace {
 std::string fmt(const char * f, double v){ char b[96]; snprintf(b, sizeof b, f, v); return std::string(b); }
 }
 
-float Anneal::scanGasFraction(PointSetModel *pModel, PofRData *pData, unsigned int seeds, float sweeps,
-                              std::vector<std::pair<float,double>> & curve, std::string & report){
-    const std::vector<float> fractions = {0.3f, 0.4f, 0.5f, 0.6f, 0.8f, 1.0f};
-    const float f0 = pgasFraction, s0 = gasSweeps, ar0 = gasAddRemove; const unsigned long seed0 = rngSeed; const bool w0 = pgasWriteFiles;
-    pgasWriteFiles = false; gasAddRemove = 0.0f; gasSweeps = sweeps;
-    const unsigned long base = seed0 ? seed0 : (unsigned long)std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    curve.clear();
-    std::ostringstream rep;
-    rep << "N SCAN: fraction of Porod count, beads, D_KL (geometric mean of " << seeds << " short gas models, " << sweeps << " x N ln N)\n";
-    for (float f : fractions){
-        double logSum = 0.0, beads = 0.0;
-        for (unsigned int k = 0; k < seeds; k++){
-            pgasFraction = f; setRandomSeed(base + 7919*(k+1) + (unsigned long)(f*1000));
-            createModelPseudoGas(pModel, pData, "nscan");
-            const unsigned int wl = pModel->getStartingWorkingLimit();
-            std::vector<unsigned int> idx(pModel->getTotalNumberOfBeadsInUniverse()); pModel->copyStartingModelIntoVector(idx);
-            std::vector<unsigned int> bins(maxbin, 0);
-            calculateModelPrDistribution(&idx, &bins, wl, pModel->getTotalNumberOfBeadsInUniverse(), pModel);
-            logSum += std::log(std::max(1e-300, (double)pData->getScore(bins))); beads += wl;
-        }
-        curve.push_back({f, std::exp(logSum/seeds)});
-        rep << "  " << fmt("%.2f", f) << "  " << fmt("%7.0f", beads/seeds) << "  " << fmt("%.4E", curve.back().second) << "\n";
+void Anneal::recordFrame(PointSetModel *pModel, const std::vector<unsigned int> & idx, unsigned int wl, const std::string & note){
+    std::ofstream out(framesFile, std::ios::app);
+    char line[160];
+    out << "MODEL\nREMARK 265 STAGE " << framesStage << "  " << note << "\n";
+    const float r = pModel->getBeadRadius();
+    for (unsigned int i = 0; i < wl; i++){
+        const vector3 & v = pModel->getBead(idx[i])->getVec();
+        snprintf(line, sizeof line, "ATOM  %5u  CA  ALA A%4u    %8.3f%8.3f%8.3f  1.00%6.2f           C\n", (i % 99999) + 1, (i % 9999) + 1, v.x, v.y, v.z, r);
+        out << line;
     }
-    pgasFraction = f0; gasSweeps = s0; gasAddRemove = ar0; rngSeed = seed0; pgasWriteFiles = w0;
-
-    double best = 1e300; for (auto & c : curve) best = std::min(best, c.second);
-    float fFit = curve.back().first;
-    for (auto & c : curve) if (c.second <= 2.0*best){ fFit = c.first; break; }
-    float chosen = fFit;                                   // one step up from the sparsest fraction on the plateau
-    for (size_t i = 0; i + 1 < curve.size(); i++) if (curve[i].first == fFit){ chosen = curve[i+1].first; break; }
-    chosen = std::max(0.6f, std::min(chosen, 1.0f));
-    rep << "  plateau D_KL " << fmt("%.4E", best) << "; sparsest fraction within 2x: " << fmt("%.2f", fFit)
-        << "; chosen (one step up, at least 0.60): " << fmt("%.2f", chosen);
-    if (fFit >= curve.back().first) rep << "\n  WARNING the fit still improves at 1.0 x Porod count: the Porod volume may be underestimated";
-    report = rep.str();
-    std::cout << report << std::endl;
-    return chosen;
+    out << "ENDMDL\n";
 }
 
 bool Anneal::refineGasModel(PointSetModel *pModel, PofRData *pData, std::string name, const std::string & headerExtra){
@@ -226,6 +193,7 @@ bool Anneal::refineGasModel(PointSetModel *pModel, PofRData *pData, std::string 
         else undo();
         if (s < steps/2 && (s+1) % every == 0) renormalise();
         if (s >= steps/2 && energy < lowestE){ lowestE = energy; lowest.assign(bead_indices.begin(), bead_indices.begin() + workingLimit); }
+        if (frameDue(s, steps)) recordFrame(pModel, bead_indices, workingLimit, "refine T " + fmt("%.3E", T) + "  D_KL " + fmt("%.4E", kl));
         if ((s+1) % report == 0){
             const auto & h = occ.histogram(); unsigned int low = h[0] + h[1] + h[2];
             printf("  REFINE %3lu%%  T %.3E  N %5u  D_KL %.4E  <cost> %.3f  <3 contacts %4.1f%%  hull %.2f Vp  accepted %.3f\n",
@@ -255,14 +223,13 @@ bool Anneal::refineGasModel(PointSetModel *pModel, PofRData *pData, std::string 
     // parameters and scores in the header
     std::ostringstream hdr;
     auto rem = [&](const std::string & k, const std::string & v){ char b[200]; snprintf(b, sizeof b, "REMARK 265 %33s : %s\n", k.c_str(), v.c_str()); hdr << b; };
-    hdr << "REMARK 265\nREMARK 265  STAGED GAS MODEL (ikeTama --staged): gas model, then low-temperature refinement\n";
+    hdr << "REMARK 265\nREMARK 265  LATTICE MODEL REFINED AS ONE BODY (ikeTama --gasMD, hybrid level)\n";
     std::istringstream ex(headerExtra); std::string line; while (std::getline(ex, line)) hdr << "REMARK 265  " << line << "\n";
     hdr << "REMARK 265\n";
     rem("P(r) FILE", pData->getFilename());
     rem("POROD VOLUME", fmt("%.0f (Angstroms^3)", pData->getVolume()));
     rem("REAL Rg", fmt("%.3f (Angstroms)", pData->getRg()));
     rem("SEED", std::to_string(rngSeed));
-    rem("GAS MODEL FRACTION", fmt("%.3f x Porod count", pgasFraction));
     rem("REFINE MOVES", std::to_string(steps) + fmt(" (%.1f x N ln N)", refineSweeps));
     rem("CONTACT POTENTIAL", refinePotential ? "flat from 4 to 9 contacts" : "refine contactCost (minimum at 4)");
     rem("CONTACT SHARE", fmt("%.3f of a typical move's change", refineShare) + fmt(" (weight %.4E)", wC));

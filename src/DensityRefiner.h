@@ -37,7 +37,8 @@
 //   search      Metropolis single-point moves, temperature falls 1000x geometrically. For each lambda the state with
 //               the lowest chi2(free) (+ w*KL) is kept.
 //   lambda      a ladder of values is run (in parallel); the chosen lambda is the LARGEST one whose chi2(free) is within
-//               statistical noise of the best:  chi2_free <= min chi2_free * (1 + 2 sqrt(2 / N_free)).
+//               statistical noise of the best:  chi2_free <= min + 2 sqrt(2 / N_free) x max(min, 1), min = min chi2_free
+//               (the same as min x (1 + 2 sqrt(2 / N_free)) when min >= 1; below 1 the noise is not taken smaller than at 1).
 //               Small lambda lets the density drift into diffuse shapes that fit I(q) equally well (seen for dsDNA);
 //               this picks the model closest to the aligned set that the data cannot distinguish from the best fit.
 //   maps        MRC2014 (float32), rho Gaussian-splatted (sigma a/2) on a cubic grid of a/2, input frame.

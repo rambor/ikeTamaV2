@@ -114,20 +114,8 @@ class Anneal {
     float gasLocal = 0.2f;            // share of gas moves placed next to an occupied bead (the rest: anywhere in the hull)
     float gasAddRemove = 0.0f;        // share of gas moves that add or remove a bead (0: N fixed from the Porod volume;
                                       // D_KL alone favours fewer beads and N drifts down, BSA_b 810 -> ~565)
-    // pseudo-gas model (createModelPseudoGas): one anneal, attraction grows as the temperature falls
-    float pgasFraction = 0.8f;        // starting beads = pgasFraction x Porod volume / bead volume (gasAddRemove lets N move in [0.61, 1.05] x)
-    float pgasContactKT = 1.0f;       // contact attraction at the end of the anneal, kT per contact pair (ramped from 0)
-    float pgasBodyKT = 20.0f;         // penalty per extra body at the end of the anneal, kT (ramped from 0)
-    float pgasTempRatio = 1.0e-3f;    // T_end / T_start (geometric cooling)
-    float pgasHullRatio = 1.3f;       // hull restraint: free up to pgasHullRatio x Porod volume (BSA crystal: 1.25)
-    float pgasHullKT = 5.0f;          // ... then pgasHullKT x N x (V_hull/(ratio V_Porod) - 1)^2 kT at the end of cooling (ramped from 0)
-    float pgasHullRelease = 0.0f;     // after condensation the hull terms are scaled by this (0, default = removed; 1 = kept):
-                                      // the hull forms the initial shape and is then let go (30S: imprint 10.7% -> 5.2% of beads on the hull)
-    float pgasHullReleaseBy = 0.7f;   // ... at the latest at this fraction of the cooling
-    float pgasPolishSweeps = 2.0f;    // low-temperature anneal (one body enforced) after cooling, x N ln N moves
-    float pgasBalance = 4.5f;         // attraction counts missing contacts, eps (balance N - pairs): an added bead lowers the
-                                      // energy only with more than 'balance' contacts (0: every contact attracts, N grows)
     unsigned long rngSeed = 0;
+    std::mt19937 helperGen{std::random_device{}()};   // neighbour picks and other helpers (reseeded by setRandomSeed)
     unsigned int seedForRun(unsigned int offset){
         if (rngSeed != 0) return (unsigned int)(rngSeed + offset);
         if (offset == 0) { std::random_device rd; return rd(); }
@@ -177,7 +165,10 @@ class Anneal {
 
 public:
     // fixed seed for reproducible runs (0 restores clock/random_device seeding)
-    void setRandomSeed(unsigned long seed){ rngSeed = seed; }
+    void setRandomSeed(unsigned long seed){ rngSeed = seed; if (seed != 0) helperGen.seed((unsigned int)(seed + 7)); }
+    // contact distance between lattice beads (2.001 x bead radius); --gasMD changes the bead size per level
+    void setInterconnectivityCutOff(float cutoff){ interconnectivityCutOff = cutoff; }
+    float getInterconnectivityCutOff() const { return interconnectivityCutOff; }
     // symmetric models: minimum number of contacts (pair counts) between the asymmetric unit and its neighbouring mates
     // (0 switches the requirement off) and the weight of the penalty for each missing contact (squared)
     void setInterfaceRequirement(unsigned int minContacts = 4, double weight = 0.01){ ifaceMin = minContacts; ifaceWeight = weight; ifaceLimit = -1.0f; }
@@ -252,17 +243,15 @@ public:
     // gas-phase initial model (Annealer/GasPhase.cpp): global moves on KL + hull volume, then low-temperature condensation
     bool createInitialModelGasPhase(PointSetModel *pModel, PofRData *pData, std::string name);
     void setGasPhase(float sweeps, float condenseSweeps){ gasSweeps = sweeps; gasCondenseSweeps = condenseSweeps; }
-    void setGasAddRemove(float share){ gasAddRemove = share; }
-    void setPseudoGasBalance(float b){ pgasBalance = b; }
-    void setPseudoGasPolish(float sweeps){ pgasPolishSweeps = sweeps; }
     void setGasHullShare(float share){ gasHullShare = share; }
-    float getPgasFraction() const { return pgasFraction; }
     float getGasSweeps() const { return gasSweeps; }
     unsigned long getRngSeed() const { return rngSeed; }
-    // staged gas modelling: stage 1 estimates the bead count, stage 2 refines at it
-    bool pgasWriteFiles = true;           // createModelPseudoGas writes its model (off during the N scan)
-    float scanGasFraction(PointSetModel *pModel, PofRData *pData, unsigned int seeds, float sweeps,
-                          std::vector<std::pair<float,double>> & curve, std::string & report);
+    // animation frames (ikeTama --gasMD --gmdSnapshots): with framesFile set, the lattice stages append framesPerStage
+    // evenly spaced snapshots each (MODEL blocks, B column = bead radius); nothing else changes
+    std::string framesFile, framesStage; unsigned int framesPerStage = 0;
+    bool frameDue(unsigned long s, unsigned long steps) const { return framesPerStage && !framesFile.empty() && s % std::max(1ul, steps/framesPerStage) == 0; }
+    void recordFrame(PointSetModel *pModel, const std::vector<unsigned int> & idx, unsigned int wl, const std::string & note);
+    // low-temperature lattice refinement as one body (the hybrid's later levels)
     bool refineGasModel(PointSetModel *pModel, PofRData *pData, std::string name, const std::string & headerExtra);
     // starting set on the lattice from an off-lattice model (positions centred on the origin): the target lattice
     // points nearest to any atom, made one body (largest piece, grown back by the nearest free neighbours)
@@ -271,6 +260,7 @@ public:
     float refineShare = 0.3f;             // contact potential: share of a typical move's energy change (vs D_KL)
     int refinePotential = 0;              // 0 refine contactCost (minimum at 4 contacts), 1 flat from 4 to 9
     float refineBand = 0.1f;              // bead count kept within (1 +- band) x the target
+    float refineFloor = 0.6f;             // first-level refinement keeps at least this x its starting bead count
     float refinePull = 5.0f;              // restoring term at the band edge, in typical D_KL changes per move
     float refineAddRemove = 0.1f;         // share of refinement moves that add or remove a bead
     float refineAccept = 0.3f;            // starting temperature: median uphill move accepted at this rate
@@ -279,11 +269,6 @@ public:
     float refineHullWeight = 0.0f;        // ... then weight x dKL x ((V/(ratio Vp) - 1)/0.05)^2; 0 (default) = no hull term: the
                                           // contact potential keeps the fringe away, and a cap would impose a convex envelope (30S)
     std::string lastStagedFile; double lastStagedKL = 0;
-    void setPseudoGasHull(float ratio, float kT){ pgasHullRatio = ratio; pgasHullKT = kT; }
-    void setPseudoGasHullRelease(float factor, float by){ pgasHullRelease = factor; pgasHullReleaseBy = by; }
-    bool createModelPseudoGas(PointSetModel *pModel, PofRData *pData, std::string name);
-    void setPseudoGas(float sweeps, float fraction, float contactKT, float bodyKT, float tempRatio){
-        gasSweeps = sweeps; pgasFraction = fraction; pgasContactKT = contactKT; pgasBodyKT = bodyKT; pgasTempRatio = tempRatio; }
     std::string refineHomogenousBodyASAHybridEx(PointSetModel *pModel, PofRData *pData, std::string outputname);
 
     bool createInitialModelSymmetry(PointSetModel *pModel, PofRData *pData);

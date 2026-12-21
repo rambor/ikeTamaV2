@@ -732,8 +732,7 @@ unsigned int Anneal::getConnectedNeighborFromSet(std::set<unsigned int> *beads_i
         return neighborsInuse[0];
     }
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 & gen = helperGen;          // seeded by setRandomSeed: --rngSeed runs are reproducible
     std::uniform_int_distribution<unsigned int> randomIndex(0,count-1);
 
     return neighborsInuse[randomIndex(gen)];
@@ -847,8 +846,7 @@ unsigned int Anneal::getUseableNeighborFromSetCE(std::set<unsigned int> *beads_i
     }
 
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 & gen = helperGen;          // seeded by setRandomSeed: --rngSeed runs are reproducible
     std::uniform_int_distribution<unsigned int> randomIndex(0,count-1);
 
     return possibleNeighbors[randomIndex(gen)];
@@ -1538,8 +1536,7 @@ double Anneal::estimateMagnitudeOfDifferenceContactsPotential(unsigned int worki
                                                               std::vector<unsigned int> &binCount,
                                                               PointSetModel *pModel) {
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 & gen = helperGen;          // seeded by setRandomSeed: --rngSeed runs are reproducible
     srand(time(0));
     unsigned int totalBeadsInSphere = pModel->getTotalNumberOfBeadsInUniverse();
 

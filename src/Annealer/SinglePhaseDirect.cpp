@@ -62,8 +62,7 @@ bool Anneal::createInitialModelCVXHullDirect(PointSetModel *pModel, PofRData *pD
     }
 
     // cout << "C-STYLE " << (std::clock() - start)/(double) CLOCKS_PER_SEC << endl;
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 gen(seedForRun(201));   // reproducible with --rngSeed
 
     lowerV = (unsigned int)(pData->getVolume()*0.5);
     upperV = (unsigned int)(pData->getVolume()  + pData->getVolume() *0.05);
@@ -402,8 +401,7 @@ std::string Anneal::refineHomogenousBodyASAHybridDirect(PointSetModel *pModel, P
     const char * pOutputFileName = outputname.c_str() ;
     std::string status = "RAMPING TO TEMP";
 
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937 gen(seedForRun(202));   // reproducible with --rngSeed
     srand(time(0));
     std::uniform_real_distribution<float> distribution(0.0, 1.0);
 
@@ -419,7 +417,7 @@ std::string Anneal::refineHomogenousBodyASAHybridDirect(PointSetModel *pModel, P
     pModel->copyStartingModelIntoVector(bead_indices);
 
     unsigned int workingLimit = pModel->getStartingWorkingLimit();
-    const auto lowerLimit = (unsigned int) (workingLimit*0.60);
+    const auto lowerLimit = (unsigned int) (workingLimit*refineFloor);
 
     // reset iterators to internal bead_indices
     std::sort(bead_indices.begin(), bead_indices.begin() + workingLimit);
@@ -488,10 +486,10 @@ std::string Anneal::refineHomogenousBodyASAHybridDirect(PointSetModel *pModel, P
     // if 0.2, essentially divides step_limit into 5 steps for recalibrating weight
     // if 0.1 => 10 steps
     // if 0.05 => 20 steps
-    std::vector<float> acceptanceRateDuringRun((unsigned long int) step_limit);
-    std::vector<double> tempDuringRun((unsigned long int) step_limit);
-    std::vector<float> divergenceDuringRun((unsigned long int) step_limit);
-    std::vector<unsigned int> workingLimitDuringRun((unsigned long int) step_limit);
+    std::vector<float> acceptanceRateDuringRun((unsigned long int) std::ceil(step_limit));   // ceil: the loop runs while step < step_limit (fractional)
+    std::vector<double> tempDuringRun((unsigned long int) std::ceil(step_limit));   // ceil: the loop runs while step < step_limit (fractional)
+    std::vector<float> divergenceDuringRun((unsigned long int) std::ceil(step_limit));   // ceil: the loop runs while step < step_limit (fractional)
+    std::vector<unsigned int> workingLimitDuringRun((unsigned long int) std::ceil(step_limit));   // ceil: the loop runs while step < step_limit (fractional)
 
     double *pTempDuringRun = &tempDuringRun.front();
     float *pAcceptanceRateDuringRun = &acceptanceRateDuringRun.front();
@@ -866,6 +864,7 @@ std::string Anneal::refineHomogenousBodyASAHybridDirect(PointSetModel *pModel, P
         printf("    DIRECT : %s %s\n", pOutputFileName, addRemoveText);
         printf("   %s => %-4.3E ( %.4E ) ENRGY : %.4E ( %.4E )\n", score, currentKL, lowestKL, current_energy, starting_energy);
 
+        if (frameDue(numberOfCoolingTempSteps, (unsigned long)step_limit)) recordFrame(pModel, bead_indices, workingLimit, "refine step " + std::to_string(numberOfCoolingTempSteps) + "  D_KL " + std::to_string(currentKL));
         // random access
         pAcceptanceRateDuringRun[numberOfCoolingTempSteps] = acceptRate;
         pTempDuringRun[numberOfCoolingTempSteps] = currentKL;
@@ -989,6 +988,8 @@ std::string Anneal::refineHomogenousBodyASAHybridDirect(PointSetModel *pModel, P
             current_volume,
             average_number_of_contacts);
 
+    pModel->setStartingSet(bead_indices);               // the final model, for a caller that continues from it (--gasMD)
+    pModel->setStartingWorkingLimit(workingLimit);
     return nameOfModel;
 }
 

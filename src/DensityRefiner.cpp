@@ -328,7 +328,10 @@ std::vector<double> Refiner::modelIntensity(const std::vector<double> &rho) cons
 
 double Refiner::selectionThreshold() const {
     double mn = 1e300; for (auto &r : lambdaResults) mn = std::min(mn, r.chiF);
-    return mn*(1.0 + 2.0*std::sqrt(2.0/std::max(1u, D.freeCount())));
+    // noise of chi2 (reduced) over N_free points: sqrt(2/N_free) x its expected value. Below 1 the expected value is
+    // taken as 1 (Dec 21: a ratio of two chi2 far below 1 is not significant; with min x (1 + ...) dsDNA at chi2 ~0.005
+    // chose lambda 0, a scattered map, where lambda 3-30 fit as well and match the crystal)
+    return mn + 2.0*std::sqrt(2.0/std::max(1u, D.freeCount()))*std::max(mn, 1.0);
 }
 
 // ------------------------------------------------------------------ snapshots (JSON lines, for animation)
@@ -484,7 +487,7 @@ void Refiner::run(){
     chosenIndex = 0; double chosenL = -1;
     for (int l=0; l<L; l++) if (lambdaResults[l].chiF <= thr && lambdaResults[l].lambda > chosenL){ chosenL = lambdaResults[l].lambda; chosenIndex = l; }
     if (opt.verbose){
-        printf("  densrefine lambda ladder (chi2 free limit %.3f = min x (1 + 2 sqrt(2/%u))):\n", thr, D.freeCount());
+        printf("  densrefine lambda ladder (chi2 free limit %.3f = min + 2 sqrt(2/%u) x max(min, 1)):\n", thr, D.freeCount());
         for (int l=0; l<L; l++){ auto &r = lambdaResults[l];
             printf("    lambda %6.1f: chi2 work %.3f free %.3f DW %.2f P(r) KL %.2e Rg %.1f%s\n", r.lambda, r.chiW, r.chiF, r.dw, r.kl, r.rg, (size_t)l == chosenIndex ? "   <- chosen" : ""); }
     }

@@ -1,4 +1,3 @@
-#include "src/ParticleGas.h"
 #include "src/GasMD.h"
 //
 // Copyright 2020 Robert P. Rambo
@@ -51,14 +50,11 @@ inline bool endsWith(const std::string &name, const std::string &suffix){
 
 int main(int argc, char** argv) {
     std::string datFile;
-    std::string multiphaseFile;
     std::string chemicalType, example;
     std::vector<std::string> pdbFiles;
     std::vector<std::string> datFiles;
 
     float bead_radius;
-
-    unsigned int totalSteps = 10000;
 
     //float volume;
     float highT, alpha=0.43, beta=0.1;
@@ -69,20 +65,15 @@ int main(int argc, char** argv) {
     float xaxis, yaxis, zaxis, cheight=0, cradius=0, toppercent=0.00875;
     unsigned int multiple = 37, trials=21371;
 
-    unsigned int totalModels=1, totalPhasesForSeeded=1, neighborContactMin=4;
-    float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;
-    float cemapLambda = -1.0f;   // --cemapLambda: a single densrefine prior weight (< 0: the ladder)   // densrefine mass-constrained map (--cemap --mass)
-    bool useParticleGas = false; unsigned int pgRuns = 1;   // off-lattice particle gas
-    bool useGasMD = false, useGasLattice = false; unsigned int gmdRuns = 1, gmdSnapshots = 0; float gmdLatticeFraction = 0.0f;   // velocity gas
-    GasMDParams gmd; bool gmdNoRescale = false; unsigned int gmdTrials = 1; unsigned long gmdTrialCool = 8000;
-    ParticleGasParams pg;
-    bool useStaged = false; unsigned int stagedRuns = 1, scanSeeds = 2; float stagedFraction = 0.0f, scanSweeps = 5.0f;   // staged gas modelling
-    float stRefineSweeps = 20.0f, stShare = 0.3f, stBand = 0.1f, stAddRemove = 0.1f, stHullRatio = 1.3f, stHullWeight = 0.0f, stAccept = 0.3f, stTempDrop = 1.0e-2f; int stPotential = 0;
-    bool usePGas = false; float pgasFraction = 0.8f, pgasContact = 1.0f, pgasBody = 20.0f, pgasBalance = 4.5f, pgasLowT = 2.0f, pgasAddRemove = 0.01f, pgasHullRatio = 1.3f, pgasHullKT = 5.0f, pgasHullRelease = 0.0f, pgasHullReleaseBy = 0.7f;   // pseudo-gas model
-    bool useCVX = false; float gasSweeps = 10.0f, gasCondenseSweeps = 10.0f, gasAddRemove = 0.0f; unsigned long rngSeed = 0;   // gas-phase initial model
+    unsigned int totalModels=1, neighborContactMin=4;
+    float massKDa = 0, shellContrast = 0.03f, particleDensity = 0;   // densrefine mass-constrained map (--cemap --mass)
+    float cemapLambda = -1.0f;   // --cemapLambda: a single densrefine prior weight (< 0: the ladder)
+    bool useGasMD = false; unsigned int gmdRuns = 1, gmdSnapshots = 0;   // hybrid: lattice levels, then GasMD
+    GasMDParams gmd;
+    bool useCVX = false; unsigned long rngSeed = 0;   // gas-phase initial model
 
-    std::string sym, prefix, maskFile, seedFile, phaseFile, hFile, anchorFile, consFile, fileList, histoFile;
-    bool reduce=false, cemap=false, kdemap=false, makeSeed=false, mask=false, useCylinder=false, histo=false;
+    std::string sym, prefix, maskFile, seedFile, hFile, anchorFile, fileList;
+    bool reduce=false, cemap=false, makeSeed=false, mask=false, useCylinder=false;
     bool useHelical=false, axesSet=false, isSeeded = false, fast=false, refine=false, useUnSmoothed=false;
 
     std::string descText =
@@ -152,7 +143,6 @@ int main(int argc, char** argv) {
             ("ccmultiple,c", po::value<unsigned int>(&multiple)->default_value(37), "Multiple of the Coupon Collector Sampling, increase u to increase number of steps in ASA")
             //("totalModels,d", po::value<unsigned int>(&totalModels)->default_value(1))
             ("highTempForSearch", po::value<float>(&highT)->default_value(0.0000027)) //0.0001f
-            ("totalCoolingSteps", po::value<unsigned int>(&totalSteps), "Default is 10000 steps")
             ("highTempRounds,g", po::value<unsigned int>(&highTempRounds)->default_value(41269))
             ("percentAddRemove", po::value<float>(&percentAddRemove), "Sets probability of Add/Remove versus positional refinement")
             ("alpha", po::value<float>(&alpha)->default_value(alpha), "weight Contacts Distribution")
@@ -161,17 +151,12 @@ int main(int argc, char** argv) {
             ("lambda,l", po::value<float>(&lambda), "connectivity weight, default is 10^-2")
             ("mu,m", po::value<float>(&mu)->default_value(mu), "convex hull weight, percentage of KL divergence")
             ("neighborContactMin,m", po::value<unsigned int>(&neighborContactMin)->default_value(neighborContactMin), "Convergence of neighbor contact minimum")
-            ("components,a", po::value<std::string>(&multiphaseFile), "File describing mapping of components with dat files")
             ("nametag,p", po::value<std::string>(&prefix)->default_value("run"), "Name to tag output files")
             ("seed", po::value<std::string>(&seedFile), "Use specified input PDB as seed")
             ("mask", po::value<std::string>(&maskFile), "Use to mask the search universe")
-            ("totalPhasesForSeeded", po::value<unsigned int>(&totalPhasesForSeeded), "Total number of unique, interconnected phases to be modeled")
-            ("phaseFile", po::value<std::string>(&phaseFile), "File that maps data to components")
             ("refine,f", po::bool_switch(&refine), "Refine input PDB model, file is specified using seed flag")
             ("anchor", po::value<std::string>(&anchorFile), "txt file containing description of anchors")
             ("acceptanceRate,r", po::value<float>(&acceptanceRate), "ASA acceptance rate, use a rate < 0.1 for refinement")
-            ("consFile", po::value<std::string>(&consFile), "Constraint File for use with --sym Xn")
-            ("updateCD", po::value<std::string>(&histoFile), "Histogram of the Contacts Distribution")
             ("xaxis,x", po::value<float>(&xaxis), "length of x-axis, Angstroms (integer)")
             ("yaxis,y", po::value<float>(&yaxis), "length of y-axis, Angstroms (integer)")
             ("zaxis,z", po::value<float>(&zaxis), "length of z-axis, Angstroms (integer)")
@@ -183,166 +168,24 @@ int main(int argc, char** argv) {
             ("reduce", po::bool_switch(&reduce), "Reduce bead radius defining the lattice")
 
             ("list", po::value<std::string>(&fileList), "List of files to make estimated map")
-            ("KDEmap", po::bool_switch(&kdemap), "List of files to make estimated map")
             ("cemap", po::bool_switch(&cemap), "CROSS-ENTROPY MAP from list of aligned models")
-            ("cemapLambda", po::value<float>(&cemapLambda)->default_value(cemapLambda), "with --cemap: use this single prior weight lambda instead of the ladder and its choice (< 0: ladder)")
             ("makeSeed", po::bool_switch(&makeSeed), "create seed model from list of aligned models")
             ("useUnSmoothed", po::bool_switch(&useUnSmoothed), "Fit the unsmoothed I(q) (default: smoothed working set)")
             ("toppercent", po::value<float>(&toppercent), "TOP PERCENT of trials to select per round for CE optimization")
             ("example", po::value<std::string>(&example), "anchor, helical")
-            ("histogram", po::bool_switch(&histo), "")
             ("cvx", po::bool_switch(&useCVX), "use the older CVX-hull initial search instead of the default gas phase (global moves on D_KL + hull volume, then low-temperature condensation)")
-            ("gasSweeps", po::value<float>(&gasSweeps)->default_value(gasSweeps), "gas moves = gasSweeps x N ln N (N beads)")
-            ("gasCondenseSweeps", po::value<float>(&gasCondenseSweeps)->default_value(gasCondenseSweeps), "condensation moves = gasCondenseSweeps x N ln N")
-            ("gasMD", po::bool_switch(&useGasMD), "velocity gas: atoms with velocities (Langevin dynamics, Lennard-Jones pairs, data force from P(r)) cool from a gas and condense into the shape; writes the off-lattice model, and with --gmdLattice also hands it to the lattice refinement")
-            ("gmdRuns", po::value<unsigned int>(&gmdRuns)->default_value(gmdRuns), "velocity gas: number of runs (seeds rngSeed, rngSeed+1, ...)")
-            ("gmdFraction", po::value<float>(&gmd.fraction)->default_value(gmd.fraction), "velocity gas: atoms = gmdFraction x Porod count (their size is set so that close packing fills the Porod volume)")
-            ("gmdRadiusBins", po::value<float>(&gmd.radiusBins)->default_value(gmd.radiusBins), "velocity gas: atom radius as a share of the P(r) bin width (e.g. 0.495: diameter 0.99 x bin width); 0: size from the Porod volume")
-            ("gmdLatticeSize", po::bool_switch(&gmd.latticeSize), "velocity gas: atom diameter = 2 x the lattice bead radius (bin width x sqrt(3)/6), as in the lattice models, instead of filling the Porod volume by close packing")
-            ("gmdAtomScale", po::value<float>(&gmd.atomScale)->default_value(gmd.atomScale), "velocity gas: atom size (pair minimum) as a factor of the spacing at which the atoms close-packed fill the Porod volume (< 1: smaller atoms, open network)")
-            ("gmdCool", po::value<unsigned long>(&gmd.coolSteps)->default_value(gmd.coolSteps), "velocity gas: MD steps while the temperature falls (0: automatic, 500 x (Dmax / bin width)^2)")
-            ("gmdPartners", po::value<unsigned int>(&gmd.partners)->default_value(gmd.partners), "velocity gas: partner attraction in the cooling: each atom is pulled towards this many partner atoms, redrawn every gmdPartnerEvery steps (its nearest, or a random set of the gas); discounted to 0 as its contacts reach gmdPartnerMin (0: off; use with --gmdHull 0 instead of the hull)")
-            ("gmdPartnerForce", po::value<float>(&gmd.partnerForce)->default_value(gmd.partnerForce), "velocity gas: partner attraction strength (well depths / s) on an isolated atom")
-            ("gmdPartnerNear", po::value<float>(&gmd.partnerNear)->default_value(gmd.partnerNear), "velocity gas: share of the atoms whose partners are their nearest atoms (the rest: random atoms of the gas)")
-            ("gmdPartnerEvery", po::value<unsigned int>(&gmd.partnerEvery)->default_value(gmd.partnerEvery), "velocity gas: MD steps between redraws of the partners")
-            ("gmdCoordRelax", po::value<float>(&gmd.coordRelax)->default_value(gmd.coordRelax), "velocity gas: fade the coordination potential out over this last share of the refinement; off in the quench (0: on to the end)")
-            ("gmdCoordInner", po::value<float>(&gmd.coordInner)->default_value(gmd.coordInner), "velocity gas: contact count: neighbours within this distance (in d0) count fully")
-            ("gmdCoordOuter", po::value<float>(&gmd.coordOuter)->default_value(gmd.coordOuter), "velocity gas: contact count: neighbours beyond this distance (in d0) do not count (at most the pair cut-off)")
-            ("gmdPartnerRefine", po::value<float>(&gmd.partnerRefine)->default_value(gmd.partnerRefine), "velocity gas: partner attraction in the refinement anneal, as a share of gmdPartnerForce (0: cooling only)")
-            ("gmdPartnerMin", po::value<float>(&gmd.partnerMin)->default_value(gmd.partnerMin), "velocity gas: contacts at which an atom feels no partner attraction")
-            ("gmdTransHold", po::value<unsigned long>(&gmd.transHold)->default_value(gmd.transHold), "velocity gas: pause the cooling for this many steps at the condensation transition (halfway down the drop in log S, found by a pilot cooling with the same seed; 0: off)")
-            ("gmdTransT", po::value<float>(&gmd.transT)->default_value(gmd.transT), "velocity gas: temperature of the transition hold (0: found by the pilot cooling)")
-            ("gmdHold", po::value<unsigned long>(&gmd.holdSteps)->default_value(gmd.holdSteps), "velocity gas: refinement steps at the final temperature (0: automatic, coolSteps / 20; add/remove on, no hull, lower score floor)")
-            ("gmdT0", po::value<float>(&gmd.T0)->default_value(gmd.T0), "velocity gas: starting temperature (Lennard-Jones well depth = 1; critical point ~1.3)")
-            ("gmdT1", po::value<float>(&gmd.T1)->default_value(gmd.T1), "velocity gas: final temperature")
-            ("gmdData", po::value<float>(&gmd.dataWeight)->default_value(gmd.dataWeight), "velocity gas: data weight lambda (data energy = lambda x N x ln score)")
-            ("gmdGravity", po::value<float>(&gmd.gravity)->default_value(gmd.gravity), "velocity gas: softened 1/r attraction between all atoms so that droplets drift together (well depths per atom at Rg); fades to 0 over the cooling")
-            ("gmdFloor", po::value<double>(&gmd.scoreFloor)->default_value(gmd.scoreFloor), "velocity gas: score floor: data energy = lambda N ln(score + floor); below the floor the data stops pulling harder")
-            ("gmdMaxForce", po::value<float>(&gmd.maxDataForce)->default_value(gmd.maxDataForce), "velocity gas: cap on the data force on one atom (well depths / s)")
-            ("gmdCapture", po::value<float>(&gmd.capture)->default_value(gmd.capture), "velocity gas: once most atoms form one body, atoms of other clusters are pulled towards it with this force (well depths / s; 0: off)")
-            ("gmdHull", po::value<float>(&gmd.hullWeight)->default_value(gmd.hullWeight), "velocity gas: hull phase: convex hull restrained to gmdHullRatio x Porod volume with this weight x N x excess^2 (well depths; 0: no hull phase)")
-            ("gmdHullRatio", po::value<float>(&gmd.hullRatio)->default_value(gmd.hullRatio), "velocity gas: hull cap / Porod volume")
-            ("gmdHullReleaseBy", po::value<float>(&gmd.hullReleaseBy)->default_value(gmd.hullReleaseBy), "velocity gas: release the hull restraint at the latest at this fraction of the cooling (earlier once one body is inside 1.05 x the cap)")
-            ("gmdHullRelease", po::value<float>(&gmd.hullRelease)->default_value(gmd.hullRelease), "velocity gas: hull weight after the release, as a factor (0: off)")
-            ("gmdRefineT0", po::value<float>(&gmd.refineT0)->default_value(gmd.refineT0), "velocity gas: refinement anneal: reheat to this temperature and cool to gmdT1 (<= gmdT1: held at gmdT1)")
-            ("gmdRefineFloor", po::value<double>(&gmd.refineFloor)->default_value(gmd.refineFloor), "velocity gas: score floor during the refinement")
-            ("gmdExchange", po::value<float>(&gmd.exchange)->default_value(gmd.exchange), "velocity gas: add/remove attempts per event during the refinement, as a share of the atoms (0: off)")
-            ("gmdExchangeEvery", po::value<unsigned int>(&gmd.exchangeEvery)->default_value(gmd.exchangeEvery), "velocity gas: MD steps between add/remove events")
-            ("gmdBand", po::value<float>(&gmd.band)->default_value(gmd.band), "velocity gas: atoms stay within (1 +- band) x the starting number")
-            ("gmdExchangeCool", po::value<float>(&gmd.exchangeCool)->default_value(gmd.exchangeCool), "velocity gas: add/remove also in the cooling, from this share of it on (0: refinement only)")
-            ("gmdExchangeData", po::bool_switch(&gmd.exchangeData), "velocity gas: add/remove judged by the data term and gmdMu only, without the pair energy (the data sets the number of atoms)")
-            ("gmdExchangeConnected", po::bool_switch(&gmd.exchangeConnected), "velocity gas: reject removals that would split the atom's body")
-            ("gmdAddTries", po::value<unsigned int>(&gmd.addTries)->default_value(gmd.addTries), "velocity gas: add move: random directions tried for a free spot next to the chosen surface atom")
-            ("gmdExchangeAny", po::bool_switch(&gmd.exchangeAny), "velocity gas: any atom may be removed (default: atoms with at most 4 contacts)")
-            ("gmdKernel", po::value<int>(&gmd.kernel)->default_value(gmd.kernel), "velocity gas: model histogram kernel: 1 linear between bin centres, 2 quadratic B-spline (no kinks in the data force; the data is blurred to match)")
-            ("gmdSaw", po::value<unsigned int>(&gmd.sawCycles)->default_value(gmd.sawCycles), "velocity gas: sawtooth cooling: number of cycles; each jumps to a lower peak and cools to the final temperature (0: one cooling)")
-            ("gmdSawDecay", po::value<float>(&gmd.sawDecay)->default_value(gmd.sawDecay), "velocity gas: sawtooth: each peak is the previous one times this")
-            ("gmdMinRadiusBins", po::value<float>(&gmd.minRadiusBins)->default_value(gmd.minRadiusBins), "velocity gas: hard radius: the pair spacing is never below 2 x this x bin width (0: none)")
-            ("gmdCull", po::bool_switch(&gmd.cull), "velocity gas: the cull protocol: start from gmdCullStart x the cap, remove 5% every coolSteps/60 steps while log S stays within 0.5 of the full set and the body in one piece, never past the target radius (gmdTargetRadiusBins)")
-            ("gmdTargetRadiusBins", po::value<float>(&gmd.targetRadiusBins)->default_value(gmd.targetRadiusBins), "velocity gas: rescaled cull: the cull stops where the pair size reaches 2 x this x bin width (0.495: diameter 0.99 bin width); 0: no cap")
-            ("gmdCullStart", po::value<float>(&gmd.cullStart)->default_value(gmd.cullStart), "velocity gas: with the cull and no gmdAtoms, start from this x the cap")
-            ("gmdLadder", po::value<unsigned int>(&gmd.ladderStart)->default_value(gmd.ladderStart), "velocity gas: resolution ladder: fit the P(r) first at this many Shannon channels (e.g. 7), then ladder up to the data's resolution; implies the cull (0: off)")
-            ("gmdLadderStep", po::value<unsigned int>(&gmd.ladderStep)->default_value(gmd.ladderStep), "velocity gas: ladder: channels added per level")
-            ("gmdLadderSteps", po::value<unsigned long>(&gmd.ladderSteps)->default_value(gmd.ladderSteps), "velocity gas: ladder: cooling steps of each later level (0: 500 x gmdLadder^2)")
-            ("gmdLadderT0", po::value<float>(&gmd.ladderT0)->default_value(gmd.ladderT0), "velocity gas: ladder: each later level is warmed to this temperature and cooled")
-            ("gmdLadderGrow", po::value<float>(&gmd.ladderGrow)->default_value(gmd.ladderGrow), "velocity gas: ladder: each later level starts with this x its cap (new beads next to the last model's)")
-            ("gmdRegrow", po::bool_switch(&gmd.regrow), "velocity gas: once at the cap, each cull puts the same number of new atoms back (one pair spacing from random atoms, where there is room) and is kept if log S is no worse than gmdRegrowTol")
-            ("gmdRegrowTol", po::value<float>(&gmd.regrowTol)->default_value(gmd.regrowTol), "velocity gas: regrow: largest allowed rise of the averaged log S")
-            ("gmdMelt", po::value<float>(&gmd.melt)->default_value(gmd.melt), "velocity gas: hold this share of the cooling at the starting temperature (a liquid), then cool over the rest (ladder: every level, at gmdLadderT0)")
-            ("gmdLadderCullLast", po::value<unsigned int>(&gmd.ladderCullLast)->default_value(gmd.ladderCullLast), "velocity gas: ladder: in the last this many levels, fix the atom size and let the cull thin the body by the data (0: off)")
-            ("gmdLadderCullFrom", po::value<float>(&gmd.ladderCullFrom)->default_value(gmd.ladderCullFrom), "velocity gas: late cull: start culling at this share of each level's cooling (the fit reference is taken there)")
-            ("gmdFinalCull", po::bool_switch(&gmd.finalCull), "velocity gas: ladder: after the last level, cull at a fixed atom size (gmdTargetRadiusBins, no rescaling) so the body thins to what the data needs")
-            ("gmdFinalCullFrac", po::value<float>(&gmd.finalCullFrac)->default_value(gmd.finalCullFrac), "velocity gas: final cull: share of the atoms removed per cull")
-            ("gmdFinalCullTol", po::value<float>(&gmd.finalCullTol)->default_value(gmd.finalCullTol), "velocity gas: final cull: largest allowed rise of the averaged log S over the full set")
-            ("gmdPartnerT", po::value<float>(&gmd.partnerT)->default_value(gmd.partnerT), "velocity gas: partner force x 1/(1 + (T/this)^2): weak while the gas is liquid, full as it freezes (0: constant)")
-            ("gmdBubble", po::bool_switch(&gmd.bubble), "velocity gas: degassing bubbles once nothing is left to cull: every cullEvery steps the atoms near a random atom are pushed radially outward; kept if log S is no worse than gmdBubbleTol")
-            ("gmdBubbleRadius", po::value<float>(&gmd.bubbleRadius)->default_value(gmd.bubbleRadius), "velocity gas: bubble radius, x the pair size")
-            ("gmdBubbleForce", po::value<float>(&gmd.bubbleForce)->default_value(gmd.bubbleForce), "velocity gas: bubble push at the centre, well depths / s (falls linearly to 0 at the radius)")
-            ("gmdBubbleSteps", po::value<unsigned int>(&gmd.bubbleSteps)->default_value(gmd.bubbleSteps), "velocity gas: steps the bubble pushes")
-            ("gmdBubblePer", po::value<unsigned int>(&gmd.bubblePer)->default_value(gmd.bubblePer), "velocity gas: bubbles per event = ceil(N / this), so they come more often as the atoms grow (0: one per event)")
-            ("gmdBubbleTol", po::value<float>(&gmd.bubbleTol)->default_value(gmd.bubbleTol), "velocity gas: bubble: largest allowed rise of the averaged log S")
-            ("gmdFinalRadiusBins", po::value<float>(&gmd.finalRadiusBins)->default_value(gmd.finalRadiusBins), "velocity gas: after the cull the pair size relaxes to 2 x this x bin width and stays fixed for the equilibration and refinement (0.495: diameter 0.99 bin width); 0: off")
-            ("gmdRescaleSteps", po::value<unsigned int>(&gmd.rescaleSteps)->default_value(gmd.rescaleSteps), "velocity gas: rescale: steps over which the pair size relaxes to its new value (1: at once)")
-            ("gmdAddInside", po::bool_switch(&gmd.addInside), "velocity gas: add moves may start from any atom, not only surface atoms")
-            ("gmdMuStart", po::value<float>(&gmd.muStart)->default_value(gmd.muStart), "velocity gas: chemical potential at the start of the cooling, fading linearly to gmdMu (default: constant gmdMu)")
-            ("gmdCullEvery", po::value<unsigned long>(&gmd.cullEvery)->default_value(gmd.cullEvery), "velocity gas: block cull: every this many steps remove a random gmdCullFrac of the atoms at once; kept if the fit after re-equilibration is no worse than gmdCullTol, else restored (0: off)")
-            ("gmdCullFrac", po::value<float>(&gmd.cullFrac)->default_value(gmd.cullFrac), "velocity gas: block cull: share of the atoms removed at once")
-            ("gmdCullFrom", po::value<float>(&gmd.cullFrom)->default_value(gmd.cullFrom), "velocity gas: block cull: first share of the cooling with culls")
-            ("gmdCullUntil", po::value<float>(&gmd.cullUntil)->default_value(gmd.cullUntil), "velocity gas: block cull: last share of the cooling with culls")
-            ("gmdCullTol", po::value<float>(&gmd.cullTol)->default_value(gmd.cullTol), "velocity gas: block cull: largest accepted rise of log S (averaged over the second half of the interval)")
-            ("gmdCullAnchor", po::bool_switch(&gmd.cullAnchor), "velocity gas: block cull: compare with the fit of the first (full) set instead of the last kept one")
-            ("gmdCullConnected", po::bool_switch(&gmd.cullConnected), "velocity gas: block cull: also restore when the body has come apart")
-            ("gmdSoftEnd", po::value<float>(&gmd.softEndBins)->default_value(gmd.softEndBins), "velocity gas (well): the soft radius shrinks over the cooling to 2 x this x bin width (0: off)")
-            ("gmdWell", po::bool_switch(&gmd.well), "velocity gas: pair potential with a hard core (gmdMinRadiusBins) and a flat attractive well out to the soft radius (from the Porod volume and N)")
-            ("gmdRescale", po::bool_switch(), "velocity gas: the pair size follows the number of atoms (always filling the Porod volume) as add/remove/cull change it; data weight and band refer to gmdFraction x Porod count. This is the default; the switch is kept for old command lines")
-            ("gmdNoRescale", po::bool_switch(&gmdNoRescale), "velocity gas: fixed pair size (from gmdFraction x Porod count, or gmdAtoms) instead of the default rescaling")
-            ("gmdAtoms", po::value<unsigned int>(&gmd.atoms)->default_value(gmd.atoms), "velocity gas: number of atoms (0: gmdFraction x Porod count)")
-            ("gmdMu", po::value<float>(&gmd.mu)->default_value(gmd.mu), "velocity gas: chemical potential for add/remove (well depths; > 0 favours adding)")
-            ("gmdCoord", po::value<float>(&gmd.coordWeight)->default_value(gmd.coordWeight), "velocity gas: U-shaped coordination potential weight (well depths): atoms with fewer than gmdCoordMin smooth contacts are pushed to condense (0: off)")
-            ("gmdCoordMin", po::value<float>(&gmd.coordMin)->default_value(gmd.coordMin), "velocity gas: coordination potential: penalise fewer contacts than this")
-            ("gmdCoordMax", po::value<float>(&gmd.coordMax)->default_value(gmd.coordMax), "velocity gas: coordination potential: penalise more contacts than this (0: no upper wall)")
-            ("gmdCoordDelay", po::bool_switch(&gmd.coordDelay), "velocity gas: hold the coordination potential off until the hull restraint is released (no hull: until the refinement), then ramp it in over gmdCoordRamp steps (default: on from the start)")
-            ("gmdCoordRamp", po::value<unsigned long>(&gmd.coordRamp)->default_value(gmd.coordRamp), "velocity gas: MD steps over which the coordination potential is ramped in after the hull release")
-            ("gmdTrials", po::value<unsigned int>(&gmdTrials)->default_value(gmdTrials), "velocity gas: condense this many times (short coolings of gmdTrialCool steps, seeds rngSeed, rngSeed+1, ...), keep the best by the fit, then refine it (1: one ordinary run)")
-            ("gmdTrialCool", po::value<unsigned long>(&gmdTrialCool)->default_value(gmdTrialCool), "velocity gas: cooling steps of each trial condensation")
-            ("gmdRelocate", po::value<float>(&gmd.relocateShare)->default_value(gmd.relocateShare), "velocity gas: refinement: relocation attempts (random atom to a free site next to the surface) per event as a share of the atoms, Metropolis at the MD temperature (0: off)")
-            ("gmdRelocateLoose", po::bool_switch(&gmd.relocateLoose), "velocity gas: relocate atoms from the quarter with the fewest contacts instead of any atom")
-            ("gmdJump", po::value<unsigned int>(&gmd.jumpRelax)->default_value(gmd.jumpRelax), "velocity gas: jump-and-relax in the refinement: relaxation MD steps after each jump before it is kept or undone by the Metropolis rule (0: off)")
-            ("gmdJumpAtoms", po::value<unsigned int>(&gmd.jumpAtoms)->default_value(gmd.jumpAtoms), "velocity gas: atoms moved per jump")
-            ("gmdSearch", po::value<float>(&gmd.searchShare)->default_value(gmd.searchShare), "velocity gas: adaptive simulated annealing in the refinement: relocation attempts per event as a share of the atoms (0: off)")
-            ("gmdSearchEvery", po::value<unsigned int>(&gmd.searchEvery)->default_value(gmd.searchEvery), "velocity gas: MD steps between relocation events")
-            ("gmdSearchAccept", po::value<float>(&gmd.searchAccept)->default_value(gmd.searchAccept), "velocity gas: target acceptance of the relocations while searching")
-            ("gmdSearchHold", po::value<float>(&gmd.searchHold)->default_value(gmd.searchHold), "velocity gas: share of the refinement at the target acceptance before the search temperature is cooled")
-            ("gmdValence", po::value<unsigned int>(&gmd.valence)->default_value(gmd.valence), "velocity gas: each atom is attracted only to its this many nearest atoms (its satisfaction group); other pairs only repel (0: plain Lennard-Jones)")
-            ("gmdFade", po::value<float>(&gmd.fadeShare)->default_value(gmd.fadeShare), "velocity gas: fade-out removal in the refinement: groups of this share of the loosest atoms fade out over gmdFadeSteps, kept out by the Metropolis rule (0: off)")
-            ("gmdFadeSteps", po::value<unsigned int>(&gmd.fadeSteps)->default_value(gmd.fadeSteps), "velocity gas: steps over which a fade-out group fades")
-            ("gmdFadeBias", po::value<float>(&gmd.fadeBias)->default_value(gmd.fadeBias), "velocity gas: energy credit per removed atom in the fade-out decision (well depths; > 0 removes more)")
-            ("gmdQuench", po::value<unsigned long>(&gmd.quenchSteps)->default_value(gmd.quenchSteps), "velocity gas: final energy minimisation steps (damped dynamics at T = 0)")
-            ("gmdFriction", po::value<float>(&gmd.friction)->default_value(gmd.friction), "velocity gas: Langevin friction (low: atoms keep their momentum longer)")
-            ("gmdDt", po::value<float>(&gmd.dt)->default_value(gmd.dt), "velocity gas: time step")
-            ("gmdDataEvery", po::value<unsigned int>(&gmd.dataEvery)->default_value(gmd.dataEvery), "velocity gas: recompute the data force every this many steps")
-            ("gmdSnapshots", po::value<unsigned int>(&gmdSnapshots)->default_value(gmdSnapshots), "velocity gas: write this many snapshots of each run to <prefix>_gmd_<run>_frames.pdb (one MODEL per frame)")
-            ("gmdLattice", po::value<float>(&gmdLatticeFraction)->default_value(gmdLatticeFraction), "velocity gas: hand the model to the lattice with this many beads (x Porod count; e.g. 0.6) and refine it there as --staged does (0: off)")
-            ("particleGas", po::bool_switch(&useParticleGas), "off-lattice particle gas (MD-like condensation) against P(r): writes one model per run, with its parameters and scores in the header")
-            ("pgRuns", po::value<unsigned int>(&pgRuns)->default_value(pgRuns), "particle gas: number of runs (seeds rngSeed, rngSeed+1, ...)")
-            ("pgSweeps", po::value<float>(&pg.sweeps)->default_value(pg.sweeps), "particle gas: cooling moves = pgSweeps x N ln N")
-            ("pgLowT", po::value<float>(&pg.lowTSweeps)->default_value(pg.lowTSweeps), "particle gas: low-temperature moves = pgLowT x N ln N")
-            ("pgFraction", po::value<float>(&pg.fraction)->default_value(pg.fraction), "particle gas: particles = pgFraction x Porod volume / bead volume")
-            ("pgHullRatio", po::value<float>(&pg.hullRatio)->default_value(pg.hullRatio), "particle gas: convex hull restrained to at most this multiple of the Porod volume")
-            ("pgHullKT", po::value<float>(&pg.hullKT)->default_value(pg.hullKT), "particle gas: hull restraint strength (kT at the tracking temperature)")
-            ("pgClusterKT", po::value<float>(&pg.bodyKT)->default_value(pg.bodyKT), "particle gas: penalty per extra cluster (kT at the tracking temperature)")
-            ("pgContactKT", po::value<float>(&pg.contactKT)->default_value(pg.contactKT), "particle gas: attraction per contact pair (kT at the tracking temperature)")
-            ("pgAddRemove", po::value<float>(&pg.addRemove)->default_value(pg.addRemove), "particle gas: share of moves that add or remove a particle")
-            ("pgBalance", po::value<float>(&pg.balance)->default_value(pg.balance), "particle gas: chemical potential in contacts per particle (with pgAddRemove)")
-            ("pgTempRatio", po::value<float>(&pg.tempRatio)->default_value(pg.tempRatio), "particle gas: T_end / T_start")
-            ("staged", po::bool_switch(&useStaged), "staged gas modelling: stage 1 scans the bead count against the fit and picks the sparsest on the plateau (at least 0.6 x Porod); stage 2 builds a gas model at that count and refines it at low temperature (contact potential, hull restraint, one body, bead count held in a band). Writes one refined model per run")
-            ("stagedRuns", po::value<unsigned int>(&stagedRuns)->default_value(stagedRuns), "staged: independent runs (merge them for the consensus)")
-            ("stagedFraction", po::value<float>(&stagedFraction)->default_value(stagedFraction), "staged: bead count as a fraction of the Porod count; 0 = estimate it with the scan")
-            ("scanSeeds", po::value<unsigned int>(&scanSeeds)->default_value(scanSeeds), "staged: gas models per fraction in the scan")
-            ("scanSweeps", po::value<float>(&scanSweeps)->default_value(scanSweeps), "staged: moves per scan model = scanSweeps x N ln N")
-            ("refineSweeps", po::value<float>(&stRefineSweeps)->default_value(stRefineSweeps), "staged: refinement moves = refineSweeps x N ln N")
-            ("refineShare", po::value<float>(&stShare)->default_value(stShare), "staged: contact potential's share of a typical move's energy change")
-            ("refinePotential", po::value<int>(&stPotential)->default_value(stPotential), "staged: contact potential, 0 refine contactCost (minimum at 4), 1 flat from 4 to 9")
-            ("refineBand", po::value<float>(&stBand)->default_value(stBand), "staged: bead count kept within (1 +- band) x the chosen count")
-            ("refineHullRatio", po::value<float>(&stHullRatio)->default_value(stHullRatio), "staged: refinement hull restraint above this x Porod volume")
-            ("refineHullWeight", po::value<float>(&stHullWeight)->default_value(stHullWeight), "staged: refinement hull restraint weight (0 = no hull term in the refinement)")
-            ("refineAccept", po::value<float>(&stAccept)->default_value(stAccept), "staged: refinement starts where the median uphill move is accepted at this rate (higher = hotter)")
-            ("refineTempDrop", po::value<float>(&stTempDrop)->default_value(stTempDrop), "staged: refinement temperature falls by this factor")
-            ("refineAddRemove", po::value<float>(&stAddRemove)->default_value(stAddRemove), "staged: share of refinement moves that add or remove a bead")
-            ("gasLattice", po::bool_switch(&useGasLattice), "gas lattice model: one anneal from a gas of beads on the lattice whose attraction grows as the temperature falls, then a low-temperature anneal as one body; this is the final model (no initial search, no refinement). Its options are the --pgas* ones")
-            ("pgas", po::bool_switch(&usePGas), "same as --gasLattice (former name)")
-            ("pgasFraction", po::value<float>(&pgasFraction)->default_value(pgasFraction), "pseudo-gas: starting beads as a fraction of the Porod volume")
-            ("pgasContact", po::value<float>(&pgasContact)->default_value(pgasContact), "pseudo-gas: attraction at the end of cooling, kT per contact (ramped from 0)")
-            ("pgasBody", po::value<float>(&pgasBody)->default_value(pgasBody), "pseudo-gas: penalty per extra body at the end of cooling, kT (ramped from 0)")
-            ("pgasBalance", po::value<float>(&pgasBalance)->default_value(pgasBalance), "pseudo-gas: an added bead lowers the energy only with more than this many contacts (holds N steady)")
-            ("pgasLowT", po::value<float>(&pgasLowT)->default_value(pgasLowT), "pseudo-gas: low-temperature anneal moves = pgasLowT x N ln N")
-            ("pgasHullRatio", po::value<float>(&pgasHullRatio)->default_value(pgasHullRatio), "pseudo-gas: convex hull restrained to at most this multiple of the Porod volume (BSA crystal: 1.25)")
-            ("pgasHullKT", po::value<float>(&pgasHullKT)->default_value(pgasHullKT), "pseudo-gas: hull restraint at the end of cooling, kT x N x (excess fraction)^2 (ramped from 0)")
-            ("pgasHullRelease", po::value<float>(&pgasHullRelease)->default_value(pgasHullRelease), "gas: once condensed (one body, hull near the cap), scale the hull terms by this (0 = remove, 0.01 = 100x weaker, 1 = keep)")
-            ("pgasHullReleaseBy", po::value<float>(&pgasHullReleaseBy)->default_value(pgasHullReleaseBy), "gas: release the hull terms at the latest at this fraction of the cooling")
-            ("pgasAddRemove", po::value<float>(&pgasAddRemove)->default_value(pgasAddRemove), "pseudo-gas: share of moves that add or remove a bead")
-            ("gasAddRemove", po::value<float>(&gasAddRemove)->default_value(gasAddRemove), "share of gas moves that add or remove a bead (default 0: number of beads fixed by the Porod volume; D_KL alone lets it drift down)")
+            ("gasMD", po::bool_switch(&useGasMD), "hybrid: lattice models at coarse resolution (6 Shannon channels, +3 per level while below the data's), then GasMD at the data's resolution from the last lattice model: a cooling liquid of beads (Langevin dynamics) under the P(r) data, a hard core and the library histogram of local density; writes <prefix>_gmd_<run>.pdb")
+            ("gmdRuns", po::value<unsigned int>(&gmdRuns)->default_value(gmdRuns), "hybrid: number of runs (seeds rngSeed, rngSeed+1, ...)")
+            ("gmdSizes", po::value<float>(&gmd.sizeRatio)->default_value(gmd.sizeRatio), "GasMD bead sizes: 1 one size (default); < 1 two sizes, half the beads with diameter d0 / gmdSizes (same total bead volume, P(r) weighted by volume; 0.8 the mixed mode)")
+            ("gmdHist", po::value<std::string>(&gmd.histogram)->default_value(gmd.histogram), "GasMD local-density target: library (default); experiments: gaussian (the library's median and SD), none (data, empty bins and hard core only)")
+            ("gmdAnchor", po::value<float>(&gmd.anchor)->default_value(gmd.anchor), "GasMD optional dmax spring: the two beads farthest apart at the start are held at dmax by a spring of this stiffness (x 1/s^2; 0: off, 20 tested). They are never removed with a free bead count")
+            ("gmdFreeN", po::bool_switch(&gmd.freeN), "GasMD optional free bead count: while the gas cools, beads are added or removed by Metropolis on the fit, between gmdNMin and gmdNMax x the starting count (default: fixed N)")
+            ("gmdNMin", po::value<float>(&gmd.nMin)->default_value(gmd.nMin), "GasMD free bead count (with gmdFreeN): the floor x the starting count (default 0.6; adjustable, 0.4 the lowest tested)")
+            ("gmdNMax", po::value<float>(&gmd.nMax)->default_value(gmd.nMax), "GasMD free bead count (with gmdFreeN): the ceiling x the starting count (default 1.2)")
+            ("gmdContact", po::bool_switch(&gmd.contacts), "GasMD experiment: add a ranked target for the contact count (beads within 1.3 x the summed radii, smoothed) relative to the model's mean, learned from bead models fitted to library P(r)s")
+            ("gmdSnapshots", po::value<unsigned int>(&gmdSnapshots)->default_value(gmdSnapshots), "hybrid: write the lattice levels and this many GasMD snapshots of each run to <prefix>_gmd_<run>_frames.pdb (one MODEL per frame)")
             ("rngSeed", po::value<unsigned long>(&rngSeed), "random seed (reproducible runs); default: from the clock")
+            ("cemapLambda", po::value<float>(&cemapLambda)->default_value(cemapLambda), "with --cemap: use this single prior weight lambda instead of the ladder and its choice (< 0: ladder)")
             ("mass", po::value<float>(&massKDa), "molecular mass (kDa): with --cemap also write a mass-constrained map with a hydration shell (refined_density_mass_*)")
             ("shellContrast", po::value<float>(&shellContrast)->default_value(shellContrast), "hydration shell electron density above bulk (e/A^3) for the mass map")
             ("particleDensity", po::value<float>(&particleDensity), "particle electron density (e/A^3) for the mass map, default 0.535 e/Da over the dry volume (protein ~0.44)")
@@ -368,64 +211,6 @@ int main(int argc, char** argv) {
             std::cout << "**********************************" << std::endl;
             std::cout << " => NO DAT FILE LOADED or DETECTED" << std::endl;
             return EXIT_COMMAND_LINE_ERROR ;
-        }
-
-        if (useGasLattice) usePGas = true;
-        if (gmdNoRescale || gmd.latticeSize || gmd.radiusBins > 0) gmd.rescale = false;   // velocity gas: rescaling is the default; a fixed size given turns it off
-
-        if (useGasMD && gmdLatticeFraction <= 0.0f){
-            std::string prfile = datFiles[0];
-            for (auto & f : datFiles) if (f.find("_pr") != std::string::npos){ prfile = f; break; }
-            const unsigned long base = vm.count("rngSeed") ? rngSeed : (unsigned long)std::chrono::system_clock::now().time_since_epoch().count();
-            unsigned long next = base;
-            for (unsigned int k = 0; k < gmdRuns; k++){
-                PofRData data(prfile, false);
-                gmd.snapshots = gmdSnapshots;
-                GasMDResult res;
-                if (gmdTrials > 1){
-                    // several short condensations; the best (smoothed P(r) score) is refined
-                    GasMDParams tp = gmd; tp.coolSteps = gmdTrialCool; tp.holdSteps = 1; tp.quenchSteps = 0; tp.snapshots = 0;
-                    std::vector<GasMDResult> trials; size_t best = 0;
-                    for (unsigned int t = 0; t < gmdTrials; t++){
-                        tp.seed = next++;
-                        GasMD trial(&data, tp);
-                        trials.push_back(trial.run());
-                        const std::string tn = prefix + "_gmd_" + std::to_string(k + 1) + "_trial_" + std::to_string(t + 1) + ".pdb";
-                        GasMD::writePDB(trials.back(), tn, "ikeTama --gasMD trial condensation " + std::to_string(t + 1) + " of " + std::to_string(gmdTrials));
-                        printf("  TRIAL %2u  seed %lu  atoms %u (clusters %u)  smoothed score %.4E  score %.4E  hull %.2f Vp\n", t + 1, tp.seed,
-                               trials.back().finalN, trials.back().clusters, trials.back().smoothScore, trials.back().score, trials.back().hullOverPorod);
-                        if (trials.back().smoothScore < trials[best].smoothScore) best = trials.size() - 1;
-                    }
-                    printf("  BEST TRIAL %zu (seed %lu): refining it\n", best + 1, trials[best].params.seed);
-                    GasMDParams rp = gmd; rp.coolSteps = 0; rp.start = trials[best].allPositions; rp.seed = trials[best].params.seed;
-                    GasMD gas(&data, rp);
-                    res = gas.run();
-                } else {
-                    gmd.seed = next++;
-                    res = gmd.ladderStart > 0 ? GasMD::ladder(&data, gmd) : GasMD::condense(&data, gmd);
-                }
-                const std::string name = prefix + "_gmd_" + std::to_string(k + 1) + ".pdb";
-                GasMD::writePDB(res, name, "ikeTama --gasMD run " + std::to_string(k + 1) + " of " + std::to_string(gmdRuns));
-                SASTOOLS_UTILS_H::logger("WROTE", name);
-                if (gmdSnapshots) GasMD::writeFrames(res, prefix + "_gmd_" + std::to_string(k + 1) + "_frames.pdb");
-            }
-            return SUCCESS;
-        }
-
-        if (useParticleGas){
-            std::string prfile = datFiles[0];
-            for (auto & f : datFiles) if (f.find("_pr") != std::string::npos){ prfile = f; break; }
-            const unsigned long base = vm.count("rngSeed") ? rngSeed : (unsigned long)std::chrono::system_clock::now().time_since_epoch().count();
-            for (unsigned int k = 0; k < pgRuns; k++){
-                PofRData data(prfile, false);
-                pg.seed = base + k;
-                ParticleGas gas(&data, pg);
-                ParticleGasResult res = gas.run();
-                const std::string name = prefix + "_pg_" + std::to_string(k + 1) + ".pdb";
-                ParticleGas::writePDB(res, name, "ikeTama --particleGas run " + std::to_string(k + 1) + " of " + std::to_string(pgRuns));
-                SASTOOLS_UTILS_H::logger("WROTE", name);
-            }
-            return SUCCESS;
         }
 
         // print example input files
@@ -724,59 +509,69 @@ int main(int argc, char** argv) {
                               interconnectivityCutOff
             );
             if (rngSeed > 0) mainAnneal.setRandomSeed(rngSeed);
-            mainAnneal.setGasPhase(gasSweeps, gasCondenseSweeps);
-            mainAnneal.refineSweeps = stRefineSweeps; mainAnneal.refineShare = stShare; mainAnneal.refinePotential = stPotential;
-            mainAnneal.refineBand = stBand; mainAnneal.refineAddRemove = stAddRemove;
-            mainAnneal.refineHullRatio = stHullRatio; mainAnneal.refineHullWeight = stHullWeight;
-            mainAnneal.refineAccept = stAccept; mainAnneal.refineTempDrop = stTempDrop;
-            // staged gas modelling: N scan (unless the fraction is given), then gas model + refinement per run
-            auto runStaged = [&](PointSetModel & mdl) -> int {
-                mainAnneal.setPseudoGasBalance(pgasBalance); mainAnneal.setPseudoGasPolish(pgasLowT);
-                mainAnneal.setPseudoGasHull(pgasHullRatio, pgasHullKT); mainAnneal.setGasAddRemove(0.0f);
-                mainAnneal.setPseudoGasHullRelease(pgasHullRelease, pgasHullReleaseBy);
-                float frac = stagedFraction; std::string report;
-                if (frac <= 0.0f){
-                    std::vector<std::pair<float,double>> curve;
-                    mainAnneal.setPseudoGas(gasSweeps, 1.0f, pgasContact, pgasBody, 1.0e-3f);
-                    frac = mainAnneal.scanGasFraction(&mdl, mainDataset, scanSeeds, scanSweeps, curve, report);
-                    std::ofstream scan(prefix + "_nscan.txt"); scan << report << "\n";
-                } else report = "BEAD COUNT: " + std::to_string(frac) + " x Porod count (set by --stagedFraction, no scan)";
+            // hybrid (--gasMD): lattice models at coarse resolution, 6 Shannon channels (bin width dmax /
+            // channels, bead radius bin width x sqrt(3)/6) and 3 more per level while below the data's channels; the
+            // first level is the SinglePhase model (initial search + refinement), each later level is seeded from the
+            // last one (same bead volume) and refined as one body. Then GasMD at the data's resolution starts from the
+            // last lattice model at a melt temperature and cools under the data, a hard core and the library histogram.
+            auto runHybrid = [&]() -> int {
                 const unsigned long base = vm.count("rngSeed") ? rngSeed : (unsigned long)std::chrono::system_clock::now().time_since_epoch().count();
-                for (unsigned int k = 0; k < stagedRuns; k++){
-                    mainAnneal.setRandomSeed(base + 104729*(k+1));
-                    mainAnneal.setPseudoGas(gasSweeps, frac, pgasContact, pgasBody, 1.0e-3f);
-                    if (!mainAnneal.createModelPseudoGas(&mdl, mainDataset, prefix + "_staged_gas_" + std::to_string(k+1))) continue;
-                    mainAnneal.refineGasModel(&mdl, mainDataset, prefix + "_staged_" + std::to_string(k+1), report);
-                }
-                return SUCCESS;
-            };
-            // velocity gas handed to the lattice: the off-lattice model seeds the staged refinement
-            auto runGasMDLattice = [&](PointSetModel & mdl) -> int {
-                const unsigned long base = vm.count("rngSeed") ? rngSeed : (unsigned long)std::chrono::system_clock::now().time_since_epoch().count();
-                const auto target = (unsigned int)std::lround(gmdLatticeFraction*mainDataset->getVolume()/(4.0/3.0*M_PI*std::pow(mdl.getBeadRadius()*std::sqrt(7.0)/2.0, 3)));
+                const double dmax = mainDataset->getDmax(), full = dmax/mainDataset->getBinWidth();
+                std::vector<unsigned int> levels;
+                for (unsigned int c = 6; c + 1.0 <= full; c += 3) levels.push_back(c);
+                const float cutoff0 = mainAnneal.getInterconnectivityCutOff();
+                if (levels.empty()) throw std::invalid_argument("--gasMD needs data with more than 7 Shannon channels");
+                printf("  HYBRID  lattice levels:");
+                for (unsigned int c : levels) printf(" %u", c);
+                printf(" channels, then GasMD at the data's %.2f channels (bin width %.3f A)\n", full, mainDataset->getBinWidth());
                 for (unsigned int k = 0; k < gmdRuns; k++){
-                    gmd.seed = base + k; gmd.snapshots = gmdSnapshots;
-                    GasMDResult res = GasMD::condense(mainDataset, gmd);
-                    const std::string tag = prefix + "_gmd_" + std::to_string(k + 1);
-                    GasMD::writePDB(res, tag + ".pdb", "ikeTama --gasMD run " + std::to_string(k + 1) + " of " + std::to_string(gmdRuns));
-                    if (gmdSnapshots) GasMD::writeFrames(res, tag + "_frames.pdb");
-                    mainAnneal.setRandomSeed(gmd.seed);
-                    mainAnneal.seedLatticeFromPositions(&mdl, res.positions, target);
-                    char rep[200];
-                    snprintf(rep, sizeof rep, "STARTING MODEL: velocity gas %s.pdb (%u atoms, score %.4E), lattice seed %.3f x Porod count",
-                             tag.c_str(), res.finalN, res.score, gmdLatticeFraction);
-                    mainAnneal.refineGasModel(&mdl, mainDataset, tag + "_lattice", rep);
+                    const unsigned long seed = base + k;
+                    const std::string run = prefix + "_gmd_" + std::to_string(k + 1);
+                    std::vector<std::array<float,3>> pos; unsigned int beads = 0; double bwPrev = 0;
+                    std::string summary = "lattice";
+                    if (gmdSnapshots){ mainAnneal.framesFile = run + "_frames.pdb"; mainAnneal.framesPerStage = gmdSnapshots; std::ofstream(mainAnneal.framesFile, std::ios::trunc); }
+                    for (size_t L = 0; L < levels.size(); L++){
+                        PofRData lev(*mainDataset);
+                        const double bw = dmax/levels[L];
+                        lev.rebin((float)bw);
+                        const auto r = (float)(bw*std::sqrt(3.0)/6.0);
+                        PointSetModel lm(searchSpace, r);
+                        mainAnneal.setInterconnectivityCutOff(r*2.001f);
+                        mainAnneal.setRandomSeed(seed + 104729*(L + 1));
+                        const std::string tag = run + "_L" + std::to_string(L + 1) + "_" + std::to_string(levels[L]) + "ch";
+                        printf("  HYBRID  run %u level %zu: %u channels, bin width %.3f A, bead radius %.3f A\n", k + 1, L + 1, levels[L], bw, r);
+                        const std::string stage = "L" + std::to_string(L + 1) + " " + std::to_string(levels[L]) + "ch";
+                        if (L == 0){
+                            mainAnneal.framesStage = stage + " initial";
+                            if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&lm, &lev, "initial_" + tag)
+                                          : mainAnneal.createInitialModelCVXHullDirect(&lm, &lev, "initial_" + tag))) return EXIT_UNHANDLED_ERROR;
+                            mainAnneal.framesStage = stage + " refine";
+                            mainAnneal.refineHomogenousBodyASAHybridDirect(&lm, &lev, tag);
+                        } else {
+                            mainAnneal.framesStage = stage + " refine";
+                            const auto target = (unsigned int)std::lround(beads*std::pow(bwPrev/bw, 3.0));   // same bead volume
+                            mainAnneal.seedLatticeFromPositions(&lm, pos, target);
+                            mainAnneal.refineGasModel(&lm, &lev, tag, "HYBRID LEVEL " + std::to_string(L + 1) + ": " + std::to_string(levels[L]) + " channels");
+                        }
+                        const unsigned int total = lm.getTotalNumberOfBeadsInUniverse(), wl = lm.getStartingWorkingLimit();
+                        std::vector<unsigned int> idx(total); lm.copyStartingModelIntoVector(idx);
+                        pos.clear();
+                        for (unsigned int i = 0; i < wl; i++){ const vector3 & v = lm.getBead(idx[i])->getVec(); pos.push_back({v.x, v.y, v.z}); }
+                        beads = wl; bwPrev = bw;
+                        summary += " " + std::to_string(levels[L]) + "ch:" + std::to_string(wl);
+                    }
+                    mainAnneal.setInterconnectivityCutOff(cutoff0);
+                    GasMDParams q = gmd; q.seed = seed; q.snapshots = gmdSnapshots; q.start = pos;   // N = gmdFraction x Porod count
+                    GasMD gas(mainDataset, q);
+                    GasMDResult res = gas.run();
+                    GasMD::writePDB(res, run + ".pdb", "ikeTama --gasMD run " + std::to_string(k + 1) + " of " + std::to_string(gmdRuns)
+                                                      + "; " + summary + " beads");
+                    SASTOOLS_UTILS_H::logger("WROTE", run + ".pdb");
+                    if (gmdSnapshots) GasMD::writeFrames(res, run + "_frames.pdb", true);   // after the lattice frames
+                    mainAnneal.framesFile.clear();
                 }
                 return SUCCESS;
             };
-            if (usePGas){
-                mainAnneal.setPseudoGas(gasSweeps, pgasFraction, pgasContact, pgasBody, 1.0e-3f);
-                mainAnneal.setPseudoGasBalance(pgasBalance);
-                mainAnneal.setPseudoGasPolish(pgasLowT);
-                mainAnneal.setPseudoGasHull(pgasHullRatio, pgasHullKT);
-                mainAnneal.setPseudoGasHullRelease(pgasHullRelease, pgasHullReleaseBy);
-            }
-            mainAnneal.setGasAddRemove(gasAddRemove);
 
 
             /*
@@ -823,18 +618,12 @@ int main(int argc, char** argv) {
 
 
                 } else { // DE NOVO
-                    if (useGasMD) return runGasMDLattice(model);
-                    if (useStaged) return runStaged(model);
-                    if (usePGas){
-                        mainAnneal.setGasAddRemove(pgasAddRemove);
-                        if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return EXIT_UNHANDLED_ERROR;
-                    } else {
-                        if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
-                                     : mainAnneal.createInitialModelCVXHullDirect(&model, mainDataset, nameTo))) {
-                            return EXIT_UNHANDLED_ERROR;
-                        }
-                        mainAnneal.refineHomogenousBodyASAHybridDirect(&model, mainDataset, prefix);
+                    if (useGasMD) return runHybrid();
+                    if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
+                                 : mainAnneal.createInitialModelCVXHullDirect(&model, mainDataset, nameTo))) {
+                        return EXIT_UNHANDLED_ERROR;
                     }
+                    mainAnneal.refineHomogenousBodyASAHybridDirect(&model, mainDataset, prefix);
                 }
 
             } else if (std::regex_match(sym, std::regex("X[0-9]+", ECMAScript | icase))) { // IDENTICAL SUBUNITS
@@ -962,18 +751,12 @@ exit(0);
 
                         if (totalModels == 1){
 
-                            if (useGasMD) return runGasMDLattice(model);
-                    if (useStaged) return runStaged(model);
-                            if (usePGas){
-                                mainAnneal.setGasAddRemove(pgasAddRemove);
-                                if (!mainAnneal.createModelPseudoGas(&model, mainDataset, prefix)) return EXIT_UNHANDLED_ERROR;
-                            } else {
-                                if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
-                                             : mainAnneal.createInitialModelCVXHull(&model, mainDataset, nameTo))){
-                                    return EXIT_UNHANDLED_ERROR;
-                                }
-                                mainAnneal.refineHomogenousBodyASAHybridEx(&model, mainDataset, prefix);
+                            if (useGasMD) return runHybrid();
+                            if (!(!useCVX ? mainAnneal.createInitialModelGasPhase(&model, mainDataset, nameTo)
+                                         : mainAnneal.createInitialModelCVXHull(&model, mainDataset, nameTo))){
+                                return EXIT_UNHANDLED_ERROR;
                             }
+                            mainAnneal.refineHomogenousBodyASAHybridEx(&model, mainDataset, prefix);
                         }
                     }
                 }
@@ -982,12 +765,6 @@ exit(0);
             }
 
 
-        } else if (vm.count("components") == 1) {
-
-            // read in file
-
-            // validate multiphase file format
-            return 1;
         }
 
 
