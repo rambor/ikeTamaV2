@@ -44,7 +44,7 @@ inline unsigned int hardBin(double d, double invBin, unsigned int maxbin){
 GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(params.seed) {
     binWidth = (float)pData->getBinWidth();
     invBin = 1.0f/binWidth;
-    const double rLattice = std::getenv("GMD_HALFBIN") ? 0.495*binWidth                          // EXPERIMENT: bead radius 1/2 bin width x 0.99
+    const double rLattice = std::getenv("GMD_HALFBIN") ? 0.495*binWidth                          // EXPERIMENT hook (GasMD.h): bead radius 1/2 bin width x 0.99
                                                        : binWidth*std::sqrt(3.0)/6.0;            // lattice bead radius
     const double rl = rLattice*std::sqrt(7.0)/2.0;                  // ikeTama bead volume convention
     const double vBead = 4.0/3.0*M_PI*rl*rl*rl;
@@ -65,9 +65,10 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
         for (unsigned int k = 0; k < n/2; k++){ scale[idx[k]] = maxScale; vol[idx[k]] = maxScale*maxScale*maxScale; }
     }
     rcut = std::max(2.5f*s*(float)maxScale, 3.0f*s);
-    skinV = 0.5*s;                                                  // Verlet skin                // cell size: the hard core and the density kernel (3 s)
+    skinV = 0.5*s;                                                  // Verlet skin of the neighbour list (pairs within 3 s + skin)
     double vm = 0; for (double q : vol) vm += q/n;
     vw.resize(n); for (unsigned int i = 0; i < n; i++) vw[i] = vol[i]/vm;
+    vm0 = vol[0]/vw[0];                                             // free N: added beads are weighed against the starting mean
     setQuantiles();
     wallR = 0.65f*pData->getDmax();                                // the particle fits in a sphere of radius dmax/sqrt(3) at most
 
@@ -81,6 +82,14 @@ GasMD::GasMD(PofRData *data, GasMDParams params) : pData(data), p(params), gen(p
     for (unsigned int k = 0; k < maxbin; k++) target[k] = (k < zeroBin) ? w[k] : 0.0f;
     if (p.divergence != "kl" && p.divergence != "squared") throw std::invalid_argument("GasMD: divergence must be kl or squared");
     if (p.scoreFloor < 0) p.scoreFloor = (p.divergence == "kl") ? 1.0e-4 : 1.0e-6;   // default floor in the units of each score
+
+    reachL = (zeroBin > 0 ? zeroBin - 1 : 0)*(double)binWidth; reachT = reachL + 0.1*binWidth;
+    anchored = p.anchor > 0.0f && n >= 2; kA = (double)p.anchor/(s*s); dmaxA = pData->getDmax();
+    if (p.freeN && !(p.nMin > 0.0f && p.nMin <= 1.0f && p.nMax >= 1.0f))
+        throw std::invalid_argument("GasMD: free bead count needs 0 < gmdNMin <= 1 <= gmdNMax");
+    nStart = n;
+    nLow = p.freeN ? (unsigned int)std::max(4L, std::lround(p.nMin*nStart)) : n;
+    nHigh = p.freeN ? (unsigned int)std::max((long)nLow, std::lround(p.nMax*nStart)) : n;
 
     x.assign(3*n, 0.0); v.assign(3*n, 0.0); fPair.assign(3*n, 0.0); fData.assign(3*n, 0.0); fCap.assign(3*n, 0.0);
     coeff.assign(maxbin, 0.0);
@@ -108,7 +117,7 @@ void GasMD::setQuantiles(){
             }
         }
     }
-    if (p.contacts){                                                 // experiment: the contact target for N beads (interpolated in log N)
+    if (p.contacts){                                                 // the contact target for N beads (interpolated in log N)
         const unsigned int * tn = two ? kContactN2 : kContactN1; const float (*tq)[99] = two ? kContactQ2 : kContactQ1;
         const int K = 5; const double ln = std::log((double)n);
         int k = 0; while (k < K - 2 && ln > std::log((double)tn[k + 1])) k++;
@@ -166,8 +175,6 @@ void GasMD::buildCells(float size){
     }
 }
 
-// hard core between beads (WCA) and, with the histogram, K sum_k (rho_(k)/m - q_k)^2 over the beads ranked by local
-// density rho_i = sum_j v_j w(r_ij); m is the model's own median (the bead of rank n/2), K = rhoScale/2
 // Verlet list for the pair terms: all pairs within 3 s + skin, rebuilt when a bead has moved more than skin / 2 since
 // the last build (every pair within the 3 s kernel is then in the list); CSR by bead, both directions
 void GasMD::buildNeighbours(){
@@ -615,13 +622,190 @@ void GasMD::removeDrift(){
     for (unsigned int i = 0; i < n; i++) for (int k = 0; k < 3; k++) v[3*i+k] -= cv[k];
 }
 
+// ------------------------------------------------------------------------------------------------- MD forces
+// data force: exact gradient (two passes), applied as an impulse every dataEvery steps (multiple time stepping: the data
+// force changes slowly, the pair forces fast). The fit is capped per bead; the pull of empty bins up to dmax is not (the
+// penalty must win over the fit and the cap)
+void GasMD::computeDataForce(){
+    std::fill(fData.begin(), fData.end(), 0.0);
+    std::vector<double> h, aE;
+    smoothHist(h);
+    lastS = scoreOf(h); coefficients(h, lastS, coeff, true, false);   // the fit (capped below)
+    bool anyEmpty = false; for (unsigned int k = 0; k < zeroBin && k < maxbin; k++) if (h[k] < 1.0) anyEmpty = true;
+    if (anyEmpty){ coefficients(h, lastS, aE, false, true); fEmpty.assign(3*(size_t)n, 0.0); }
+    dataForces(coeff, fData, anyEmpty ? &aE : nullptr, anyEmpty ? &fEmpty : nullptr);   // one pass for both
+    const double cap = (double)p.maxDataForce/s;
+    for (unsigned int i = 0; i < n; i++){
+        const double m = std::sqrt(fData[3*i]*fData[3*i] + fData[3*i+1]*fData[3*i+1] + fData[3*i+2]*fData[3*i+2]);
+        if (m > cap) for (int k = 0; k < 3; k++) fData[3*i+k] *= cap/m;
+    }
+    if (anyEmpty) for (size_t k = 0; k < fData.size(); k++) fData[k] += fEmpty[k];
+}
+
+// the fast forces of every step: hard core and histograms, wall, dmax spring, capture
+void GasMD::computeForces(){
+    std::fill(fPair.begin(), fPair.end(), 0.0);
+    pairEnergy(&fPair); wallEnergy(&fPair); if (anchored) springEnergy(&fPair);
+    for (size_t k = 0; k < fPair.size(); k++) fPair[k] += fCap[k];
+}
+
+// ------------------------------------------------------------------------------------------------- dmax spring
+// (anchor > 0) the two beads farthest apart at the start are held at dmax, apart from that free to move (the body
+// organises around one pair at the data's longest distance); with a free bead count they are never removed
+void GasMD::pickAnchors(){
+    double best = -1; anA = 0; anB = n > 1 ? 1 : 0;
+    for (unsigned int i = 0; i < n; i++) for (unsigned int j = i + 1; j < n; j++){
+        double q = 0; for (int k = 0; k < 3; k++) q += (x[3*i+k]-x[3*j+k])*(x[3*i+k]-x[3*j+k]);
+        if (q > best){ best = q; anA = i; anB = j; } }
+}
+
+double GasMD::springEnergy(std::vector<double> * forces) const {
+    if (!anchored) return 0.0;
+    double q[3], d = 0; for (int k = 0; k < 3; k++){ q[k] = x[3*anA+k] - x[3*anB+k]; d += q[k]*q[k]; } d = std::sqrt(d);
+    if (d <= 0) return 0.0;
+    if (forces){
+        const double m = -2.0*kA*(d - dmaxA);                          // along A - B
+        for (int k = 0; k < 3; k++){ (*forces)[3*anA+k] += m*q[k]/d; (*forces)[3*anB+k] -= m*q[k]/d; }
+    }
+    return kA*(d - dmaxA)*(d - dmaxA);
+}
+
+// ------------------------------------------------------------------------------------------------- last-bin check
+// ikeTama's hard bins put a distance d in the bin with lower < d <= upper: at least one pair must lie beyond
+// reachL = (zeroBin - 1) w, or bin zeroBin - 1 is empty although the smoothed histogram (which shares a pair just short
+// of reachL between the centres either side) says it is not. The longest pair is found among the beads farthest from
+// the centroid (its two ends are extreme points of the body).
+std::vector<unsigned int> GasMD::outerBeads() const {
+    double c[3] = {0,0,0}; for (unsigned int i = 0; i < n; i++) for (int k = 0; k < 3; k++) c[k] += x[3*i+k]/n;
+    std::vector<std::pair<double,unsigned int>> r(n);
+    for (unsigned int i = 0; i < n; i++){ double q = 0; for (int k = 0; k < 3; k++) q += (x[3*i+k]-c[k])*(x[3*i+k]-c[k]); r[i] = {-q, i}; }
+    const size_t K = std::min<size_t>(n, 64); std::partial_sort(r.begin(), r.begin() + K, r.end());
+    std::vector<unsigned int> o(K); for (size_t k = 0; k < K; k++) o[k] = r[k].second; return o;
+}
+
+double GasMD::pairDistance(unsigned int i, unsigned int j) const {
+    double q = 0; for (int k = 0; k < 3; k++) q += (x[3*i+k]-x[3*j+k])*(x[3*i+k]-x[3*j+k]); return std::sqrt(q);
+}
+
+double GasMD::longestPair(unsigned int & a, unsigned int & b) const {
+    const std::vector<unsigned int> o = outerBeads(); double best = -1; a = b = 0;
+    for (size_t i = 0; i < o.size(); i++) for (size_t j = i + 1; j < o.size(); j++){ const double d = pairDistance(o[i], o[j]); if (d > best){ best = d; a = o[i]; b = o[j]; } }
+    return best;
+}
+
+// the two ends of the longest pair are pushed apart (2 x the data-force cap) until it lies 0.1 w inside the last bin
+bool GasMD::reachPush(std::vector<double> & forces){
+    if (zeroBin < 2 || n < 2) return false;
+    unsigned int a, b; const double d = longestPair(a, b);
+    if (d >= reachT || d <= 0) return false;
+    reachPushes++;
+    const double m = 2.0*(double)p.maxDataForce/s*std::min(1.0, (reachT - d)/(0.1*binWidth));   // full push once 0.1 w short
+    for (int k = 0; k < 3; k++){ const double u = (x[3*a+k] - x[3*b+k])/d; forces[3*a+k] += m*u; forces[3*b+k] -= m*u; }
+    return true;
+}
+
+// hard rule of the free bead count: never remove the last bead that keeps a pair in the last data bin (no pair beyond
+// reachL at all: nothing to keep)
+bool GasMD::removalKeepsReach(unsigned int gone) const {
+    if (zeroBin < 2) return true;
+    const std::vector<unsigned int> o = outerBeads(); bool had = false;
+    for (size_t i = 0; i < o.size(); i++) for (size_t j = i + 1; j < o.size(); j++)
+        if (pairDistance(o[i], o[j]) > reachL){ had = true; if (o[i] != gone && o[j] != gone) return true; }
+    return !had;
+}
+
+// ------------------------------------------------------------------------------------------------- free bead count
+// (gmdFreeN) while the gas cools, every 40 steps 4 trial moves, half additions (a bead one contact distance from a
+// random bead, none closer than 0.85 contact distances), half removals of a random bead, accepted by Metropolis at T on
+// N x [lambda ln(S + floor) + empty-bin term + mean histogram misfit (+ mean contact misfit)], N held at its current
+// value (the fit decides, not the number of terms; the hard core is left out: it would pay for every removal). The
+// count stays within nLow..nHigh. Two sizes: an added bead takes the size that keeps the mix at one half; removals
+// carry their size. Pairs are weighted as in the P(r) (volume x volume) and the local density (volume / starting mean
+// volume). The dmax spring's anchors and the last bead beyond the last-bin reach are never removed.
+void GasMD::tryBeadChanges(double T){
+    const double wa = 1.5*s, wb = 3.0*s, cA = 1.15*d0, cB = 1.45*d0, PI = 3.14159265358979323846;
+    auto kern = [&](double d){ return d <= wa ? 1.0 : d >= wb ? 0.0 : 0.5*(1.0 + std::cos(PI*(d - wa)/(wb - wa))); };
+    auto contactW = [&](double d, double q){ const double ca = cA*q, cb = cB*q; return d <= ca ? 1.0 : d >= cb ? 0.0 : 0.5*(1.0 + std::cos(PI*(d - ca)/(cb - ca))); };
+    auto share = [&](std::vector<double> & h, double d, double w){
+        const double u = d*invBin - 0.5; const int k0 = (int)std::floor(u);
+        if (k0 < 0) h[0] += w; else if (k0 + 1 >= (int)maxbin) h[maxbin - 1] += w; else { const double f = u - k0; h[k0] += w*(1.0 - f); h[k0 + 1] += w*f; } };
+    auto ranked = [&](std::vector<double> q, const std::vector<double> & Q, bool mean){   // mean squared deviation from the quantiles x rhoScale / 2
+        std::sort(q.begin(), q.end()); const size_t M = q.size(); double m;
+        if (mean){ m = 0; for (double c : q) m += c/M; m = std::max(m, 1.0); } else m = std::max(1.0e-9, q[M/2]);
+        double e = 0;
+        for (size_t k = 0; k < M; k++){ const double u = 100.0*(k + 0.5)/M - 1.0; const int a = std::max(0, std::min(97, (int)std::floor(u)));
+            const double f = std::max(0.0, std::min(1.0, u - a)), d = q[k]/m - ((1.0 - f)*Q[a] + f*Q[a + 1]); e += d*d; }
+        return 0.5*rhoScale*e/M; };
+    std::uniform_real_distribution<double> u01(0.0, 1.0); std::vector<double> h; smoothHist(h);
+    std::vector<double> rho(n, 0.0), con(n, 0.0);
+    #pragma omp parallel for schedule(dynamic, 64)
+    for (int i = 0; i < (int)n; i++) for (unsigned int j = 0; j < n; j++){
+        if ((unsigned int)i == j) continue;
+        const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2], d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 < wb*wb){ const double d = std::sqrt(d2); rho[i] += vw[j]*kern(d); if (p.contacts) con[i] += contactW(d, S(i, j)); }
+        else if (p.contacts && d2 < cB*cB*maxScale*maxScale) con[i] += contactW(std::sqrt(d2), S(i, j));
+    }
+    const bool hist = p.histogram != "none"; bool changed = false;
+    auto energy = [&](const std::vector<double> & hh, const std::vector<double> & rr, const std::vector<double> & cc){
+        double e = 0; for (unsigned int k = 0; k < zeroBin && k < maxbin; k++) if (hh[k] < 1.0) e += (1.0 - hh[k])*(1.0 - hh[k]);
+        return (double)p.dataWeight*std::log(scoreOf(hh) + p.scoreFloor) + (double)p.emptyWeight*e
+               + (hist ? ranked(rr, qT, false) : 0.0) + (p.contacts ? ranked(cc, qC, true) : 0.0); };
+    double e0 = energy(h, rho, con);
+    for (int t = 0; t < 4; t++){
+        const bool add = u01(gen) < 0.5; tried[add]++;
+        if (add ? n >= nHigh : n <= nLow){ atLimit++; continue; }
+        double y[3]; unsigned int gone = n; double sc = 1.0;
+        if (add){
+            if (maxScale > 1.0){ unsigned int big = 0; for (double q : scale) big += (q > 1.0); sc = (2*big < n + 1) ? maxScale : 1.0; }
+            bool clear = false;
+            for (int a = 0; a < 200 && !clear; a++){
+                const unsigned int i = std::min(n - 1, (unsigned int)(u01(gen)*n)); double g[3], l = 0; for (double & q : g){ q = gauss(gen); l += q*q; } l = std::sqrt(l);
+                const double r = d0*0.5*(scale[i] + sc);
+                for (int k = 0; k < 3; k++) y[k] = x[3*i + k] + r*g[k]/l;
+                clear = true;
+                for (unsigned int j = 0; j < n && clear; j++){ const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2], m = 0.85*d0*0.5*(scale[j] + sc);
+                    if (dx*dx + dy*dy + dz*dz < m*m) clear = false; }
+            }
+            if (!clear){ noRoom++; continue; }
+        } else {
+            gone = std::min(n - 1, (unsigned int)(u01(gen)*n)); sc = scale[gone]; for (int k = 0; k < 3; k++) y[k] = x[3*gone + k];
+            if (anchored && (gone == anA || gone == anB)){ reachVetoes++; continue; }   // the spring's beads stay
+            if (!removalKeepsReach(gone)){ reachVetoes++; continue; }   // the last pair in the last data bin stays
+        }
+        const double vNew = sc*sc*sc, vwNew = vNew/vm0, sg = add ? 1.0 : -1.0;
+        std::vector<double> h1 = h, r1 = rho, c1 = con; double ownR = 0, ownC = 0;
+        for (unsigned int j = 0; j < n; j++){
+            if (j == gone) continue;
+            const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2], d = std::sqrt(dx*dx + dy*dy + dz*dz);
+            share(h1, d, sg*vNew*vol[j]);
+            const double w = kern(d); r1[j] += sg*vwNew*w; ownR += vw[j]*w;
+            if (p.contacts){ const double cw = contactW(d, 0.5*(scale[j] + sc)); c1[j] += sg*cw; ownC += cw; }
+        }
+        if (add){ r1.push_back(ownR); c1.push_back(ownC); }
+        else { r1[gone] = r1.back(); r1.pop_back(); c1[gone] = c1.back(); c1.pop_back(); }
+        const double e1 = energy(h1, r1, c1), dE = n*(e1 - e0);
+        if (dE > 0 && u01(gen) >= std::exp(-dE/T)) continue;
+        taken[add]++; changed = true; h.swap(h1); rho.swap(r1); con.swap(c1); e0 = e1;
+        if (add){
+            n++; for (int k = 0; k < 3; k++){ x.push_back(y[k]); v.push_back(std::sqrt(T)*gauss(gen)); fPair.push_back(0); fData.push_back(0); fCap.push_back(0); fEmpty.push_back(0); }
+            scale.push_back(sc); vol.push_back(vNew); vw.push_back(vwNew);
+        } else {
+            n--;
+            for (auto * a : {&x, &v, &fPair, &fData, &fCap, &fEmpty}){ a->resize(3*(size_t)(n + 1), 0.0); for (int k = 0; k < 3; k++) (*a)[3*gone + k] = (*a)[3*n + k]; a->resize(3*(size_t)n); }
+            for (auto * a : {&scale, &vol, &vw}){ (*a)[gone] = (*a)[n]; a->resize(n); }
+            if (anA == n) anA = gone; if (anB == n) anB = gone;        // the last bead moved into the gap
+        }
+    }
+    if (changed){ xBuilt.clear(); setQuantiles(); updateCapture((double)p.capture/s); computeForces(); }
+}
+
 // ------------------------------------------------------------------------------------------------- run
 GasMDResult GasMD::run(){
-    if (const char *e = std::getenv("GMD_COOL")) p.coolSteps = std::strtoul(e, nullptr, 10);   // EXPERIMENT: cooling-length test (resolution scan)
+    if (const char *e = std::getenv("GMD_COOL")) p.coolSteps = std::strtoul(e, nullptr, 10);   // EXPERIMENT hook (GasMD.h): cooling-length test (resolution scan)
     const auto t0 = std::chrono::steady_clock::now();
     if (p.start.empty()) throw std::invalid_argument("GasMD: no starting model (the hybrid's last lattice model)");
     std::uniform_real_distribution<double> uni(-1.0, 1.0);
-    std::normal_distribution<double> gauss(0.0, 1.0);
+    gauss.reset();
 
     {   // the lattice model: drop beads at random, or add beads one d0 from a random bead (at least 0.8 d0 from all
         // others), to reach n; Maxwell-Boltzmann velocities at T0 (the melt temperature)
@@ -667,77 +851,19 @@ GasMDResult GasMD::run(){
     const unsigned long snapEvery = p.snapshots ? std::max(1ul, total/p.snapshots) : 0;
     const double maxStep = 0.2*s;                                   // guard: no bead moves more than 0.2 s per step
 
-    // data force: exact gradient (two passes), applied as an impulse every dataEvery steps (multiple time stepping:
-    // the data force changes slowly, the pair forces fast)
-    auto computeData = [&](){
-        std::fill(fData.begin(), fData.end(), 0.0);
-        std::vector<double> h, aE;
-        smoothHist(h);
-        lastS = scoreOf(h); coefficients(h, lastS, coeff, true, false);   // the fit (capped below)
-        bool anyEmpty = false; for (unsigned int k = 0; k < zeroBin && k < maxbin; k++) if (h[k] < 1.0) anyEmpty = true;
-        if (anyEmpty){ coefficients(h, lastS, aE, false, true); fEmpty.assign(3*(size_t)n, 0.0); }
-        dataForces(coeff, fData, anyEmpty ? &aE : nullptr, anyEmpty ? &fEmpty : nullptr);   // one pass for both
-        const double cap = (double)p.maxDataForce/s;
-        for (unsigned int i = 0; i < n; i++){
-            const double m = std::sqrt(fData[3*i]*fData[3*i] + fData[3*i+1]*fData[3*i+1] + fData[3*i+2]*fData[3*i+2]);
-            if (m > cap) for (int k = 0; k < 3; k++) fData[3*i+k] *= cap/m;
-        }
-        // empty bins up to dmax: this pull is not capped (the penalty must win over the fit and the cap)
-        if (anyEmpty) for (size_t k = 0; k < fData.size(); k++) fData[k] += fEmpty[k];
-    };
-    std::vector<double> & f = fPair;
-    // dmax spring (anchor > 0): the two beads farthest apart at the start are held at dmax, apart from that free to move
-    // (the body organises around one pair at the data's longest distance). Energy anchor/s^2 (d - dmax)^2.
-    unsigned int anA = 0, anB = 0; const bool anchored = p.anchor > 0.0f && n >= 2;
-    const double dmaxA = pData->getDmax(), kA = (double)p.anchor/(s*s);
-    if (anchored){ double best = -1;
-        for (unsigned int i = 0; i < n; i++) for (unsigned int j = i + 1; j < n; j++){
-            double q = 0; for (int k = 0; k < 3; k++) q += (x[3*i+k]-x[3*j+k])*(x[3*i+k]-x[3*j+k]);
-            if (q > best){ best = q; anA = i; anB = j; } }
-        if (p.verbose) printf("  GAS MD DMAX SPRING  beads %u and %u, %.2f A apart at the start, held at %.2f A (k %.1f / s^2)\n", anA, anB, std::sqrt(best), dmaxA, (double)p.anchor);
-    }
-    auto spring = [&](){
-        double q[3], d = 0; for (int k = 0; k < 3; k++){ q[k] = x[3*anA+k] - x[3*anB+k]; d += q[k]*q[k]; } d = std::sqrt(d);
-        if (d <= 0) return;
-        const double m = -2.0*kA*(d - dmaxA);                          // along A - B
-        for (int k = 0; k < 3; k++){ fPair[3*anA+k] += m*q[k]/d; fPair[3*anB+k] -= m*q[k]/d; } };
-    auto forces = [&](){
-        std::fill(fPair.begin(), fPair.end(), 0.0);
-        pairEnergy(&fPair); wallEnergy(&fPair); if (anchored) spring();
-        for (size_t k = 0; k < fPair.size(); k++) fPair[k] += fCap[k];
-    };
     const double kick = (double)p.dataEvery*dt;
-
-    // reach of the last data bin, on ikeTama's hard bins (lower < d <= upper): at least one pair must lie beyond
-    // reachL = (zeroBin - 1) w, or bin zeroBin - 1 is empty although the smoothed histogram (which shares a pair at
-    // 84 A between the centres either side) says it is not. The longest pair is found among the beads farthest from
-    // the centroid (its two ends are extreme points of the body).
-    const double reachL = (zeroBin > 0 ? zeroBin - 1 : 0)*(double)binWidth, reachT = reachL + 0.1*binWidth;
-    auto outerBeads = [&](){
-        double c[3] = {0,0,0}; for (unsigned int i = 0; i < n; i++) for (int k = 0; k < 3; k++) c[k] += x[3*i+k]/n;
-        std::vector<std::pair<double,unsigned int>> r(n);
-        for (unsigned int i = 0; i < n; i++){ double q = 0; for (int k = 0; k < 3; k++) q += (x[3*i+k]-c[k])*(x[3*i+k]-c[k]); r[i] = {-q, i}; }
-        const size_t K = std::min<size_t>(n, 64); std::partial_sort(r.begin(), r.begin() + K, r.end());
-        std::vector<unsigned int> o(K); for (size_t k = 0; k < K; k++) o[k] = r[k].second; return o; };
-    auto pairDist = [&](unsigned int i, unsigned int j){ double q = 0; for (int k = 0; k < 3; k++) q += (x[3*i+k]-x[3*j+k])*(x[3*i+k]-x[3*j+k]); return std::sqrt(q); };
-    auto longest = [&](unsigned int & a, unsigned int & b){
-        const std::vector<unsigned int> o = outerBeads(); double best = -1; a = b = 0;
-        for (size_t i = 0; i < o.size(); i++) for (size_t j = i + 1; j < o.size(); j++){ const double d = pairDist(o[i], o[j]); if (d > best){ best = d; a = o[i]; b = o[j]; } }
-        return best; };
-    unsigned long reachPushes = 0, reachVetoes = 0;
-    auto reachForce = [&](){      // the two ends of the longest pair pushed apart until it lies 0.1 w inside the last bin
-        if (zeroBin < 2 || n < 2) return;
-        unsigned int a, b; const double d = longest(a, b);
-        if (d >= reachT || d <= 0) return;
-        reachPushes++;
-        const double m = 2.0*(double)p.maxDataForce/s*std::min(1.0, (reachT - d)/(0.1*binWidth));   // full push once 0.1 w short
-        for (int k = 0; k < 3; k++){ const double u = (x[3*a+k] - x[3*b+k])/d; fData[3*a+k] += m*u; fData[3*b+k] -= m*u; }
-    };
+    tried[0] = tried[1] = taken[0] = taken[1] = 0; noRoom = atLimit = reachPushes = reachVetoes = 0;
+    if (anchored){
+        pickAnchors();
+        if (p.verbose) printf("  GAS MD DMAX SPRING  beads %u and %u, %.2f A apart at the start, held at %.2f A (k %.1f / s^2)\n", anA, anB, pairDistance(anA, anB), dmaxA, (double)p.anchor);
+    }
+    const bool freeN = p.freeN;
 
     GasMDResult res;
     res.params = p; res.startN = n; res.d0 = d0; res.s = s; res.wallRadius = wallR; res.startMedianRho = startMedianRho;
     if (p.snapshots) for (unsigned int i = 0; i < n; i++) res.frameRadii.push_back((float)(0.5*d0*scale[i]));
-    computeData(); forces();
+    computeDataForce(); computeForces();
+    std::vector<double> & f = fPair;
     for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*kick*fData[k];      // first half impulse
 
     if (p.verbose){
@@ -757,102 +883,6 @@ GasMDResult GasMD::run(){
         res.snapshots.push_back(std::move(sn));
     };
 
-    // free bead count (optional, gmdFreeN): while the gas cools, every 40 steps 4 trial moves, half additions (a bead one contact
-    // distance from a random bead, none closer than 0.85 contact distances), half removals of a random bead, accepted by
-    // Metropolis at T on N x [lambda ln(S + floor) + empty-bin term + mean histogram misfit (+ mean contact misfit)], N held
-    // at its current value (the fit decides, not the number of terms; the hard core is left out: it would pay for every
-    // removal). Two sizes: an added bead takes the size that keeps the mix at one half; removals carry their size.
-    // Pairs are weighted as in the P(r) (volume x volume) and the local density (volume / starting mean volume).
-    const bool freeN = p.freeN;
-    if (freeN && !(p.nMin > 0.0f && p.nMin <= 1.0f && p.nMax >= 1.0f))
-        throw std::invalid_argument("GasMD: free bead count needs 0 < gmdNMin <= 1 <= gmdNMax");
-    const unsigned int nStart = n;
-    const unsigned int nLow = freeN ? (unsigned int)std::max(4L, std::lround(p.nMin*nStart)) : n;
-    const unsigned int nHigh = freeN ? (unsigned int)std::max((long)nLow, std::lround(p.nMax*nStart)) : n;
-    unsigned long tried[2] = {0, 0}, taken[2] = {0, 0}, noRoom = 0, atLimit = 0;
-    const double vm0 = vol[0]/vw[0];                                  // the starting mean bead volume
-    const double wa = 1.5*s, wb = 3.0*s, cA = 1.15*d0, cB = 1.45*d0, PI = 3.14159265358979323846;
-    auto kern = [&](double d){ return d <= wa ? 1.0 : d >= wb ? 0.0 : 0.5*(1.0 + std::cos(PI*(d - wa)/(wb - wa))); };
-    auto contactW = [&](double d, double q){ const double ca = cA*q, cb = cB*q; return d <= ca ? 1.0 : d >= cb ? 0.0 : 0.5*(1.0 + std::cos(PI*(d - ca)/(cb - ca))); };
-    auto share = [&](std::vector<double> & h, double d, double w){
-        const double u = d*invBin - 0.5; const int k0 = (int)std::floor(u);
-        if (k0 < 0) h[0] += w; else if (k0 + 1 >= (int)maxbin) h[maxbin - 1] += w; else { const double f = u - k0; h[k0] += w*(1.0 - f); h[k0 + 1] += w*f; } };
-    auto ranked = [&](std::vector<double> q, const std::vector<double> & Q, bool mean){   // mean squared deviation from the quantiles x rhoScale / 2
-        std::sort(q.begin(), q.end()); const size_t M = q.size(); double m;
-        if (mean){ m = 0; for (double c : q) m += c/M; m = std::max(m, 1.0); } else m = std::max(1.0e-9, q[M/2]);
-        double e = 0;
-        for (size_t k = 0; k < M; k++){ const double u = 100.0*(k + 0.5)/M - 1.0; const int a = std::max(0, std::min(97, (int)std::floor(u)));
-            const double f = std::max(0.0, std::min(1.0, u - a)), d = q[k]/m - ((1.0 - f)*Q[a] + f*Q[a + 1]); e += d*d; }
-        return 0.5*rhoScale*e/M; };
-    auto changeBeads = [&](double T){
-        std::uniform_real_distribution<double> u01(0.0, 1.0); std::vector<double> h; smoothHist(h);
-        std::vector<double> rho(n, 0.0), con(n, 0.0);
-        #pragma omp parallel for schedule(dynamic, 64)
-        for (int i = 0; i < (int)n; i++) for (unsigned int j = 0; j < n; j++){
-            if ((unsigned int)i == j) continue;
-            const double dx = x[3*i]-x[3*j], dy = x[3*i+1]-x[3*j+1], dz = x[3*i+2]-x[3*j+2], d2 = dx*dx + dy*dy + dz*dz;
-            if (d2 < wb*wb){ const double d = std::sqrt(d2); rho[i] += vw[j]*kern(d); if (p.contacts) con[i] += contactW(d, S(i, j)); }
-            else if (p.contacts && d2 < cB*cB*maxScale*maxScale) con[i] += contactW(std::sqrt(d2), S(i, j));
-        }
-        const bool hist = p.histogram != "none"; bool changed = false;
-        auto energy = [&](const std::vector<double> & hh, const std::vector<double> & rr, const std::vector<double> & cc){
-            double e = 0; for (unsigned int k = 0; k < zeroBin && k < maxbin; k++) if (hh[k] < 1.0) e += (1.0 - hh[k])*(1.0 - hh[k]);
-            return (double)p.dataWeight*std::log(scoreOf(hh) + p.scoreFloor) + (double)p.emptyWeight*e
-                   + (hist ? ranked(rr, qT, false) : 0.0) + (p.contacts ? ranked(cc, qC, true) : 0.0); };
-        double e0 = energy(h, rho, con);
-        for (int t = 0; t < 4; t++){
-            const bool add = u01(gen) < 0.5; tried[add]++;
-            if (add ? n >= nHigh : n <= nLow){ atLimit++; continue; }
-            double y[3]; unsigned int gone = n; double sc = 1.0;
-            if (add){
-                if (maxScale > 1.0){ unsigned int big = 0; for (double q : scale) big += (q > 1.0); sc = (2*big < n + 1) ? maxScale : 1.0; }
-                bool clear = false;
-                for (int a = 0; a < 200 && !clear; a++){
-                    const unsigned int i = std::min(n - 1, (unsigned int)(u01(gen)*n)); double g[3], l = 0; for (double & q : g){ q = gauss(gen); l += q*q; } l = std::sqrt(l);
-                    const double r = d0*0.5*(scale[i] + sc);
-                    for (int k = 0; k < 3; k++) y[k] = x[3*i + k] + r*g[k]/l;
-                    clear = true;
-                    for (unsigned int j = 0; j < n && clear; j++){ const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2], m = 0.85*d0*0.5*(scale[j] + sc);
-                        if (dx*dx + dy*dy + dz*dz < m*m) clear = false; }
-                }
-                if (!clear){ noRoom++; continue; }
-            } else {
-                gone = std::min(n - 1, (unsigned int)(u01(gen)*n)); sc = scale[gone]; for (int k = 0; k < 3; k++) y[k] = x[3*gone + k];
-                if (anchored && (gone == anA || gone == anB)){ reachVetoes++; continue; }   // the spring's beads stay
-                if (zeroBin >= 2){   // hard rule: never remove the last bead that keeps a pair in the last data bin
-                    const std::vector<unsigned int> o = outerBeads(); bool had = false, keeps = false;
-                    for (size_t i = 0; i < o.size() && !keeps; i++) for (size_t j = i + 1; j < o.size(); j++)
-                        if (pairDist(o[i], o[j]) > reachL){ had = true; if (o[i] != gone && o[j] != gone){ keeps = true; break; } }
-                    if (had && !keeps){ reachVetoes++; continue; }
-                }
-            }
-            const double vNew = sc*sc*sc, vwNew = vNew/vm0, sg = add ? 1.0 : -1.0;
-            std::vector<double> h1 = h, r1 = rho, c1 = con; double ownR = 0, ownC = 0;
-            for (unsigned int j = 0; j < n; j++){
-                if (j == gone) continue;
-                const double dx = y[0]-x[3*j], dy = y[1]-x[3*j+1], dz = y[2]-x[3*j+2], d = std::sqrt(dx*dx + dy*dy + dz*dz);
-                share(h1, d, sg*vNew*vol[j]);
-                const double w = kern(d); r1[j] += sg*vwNew*w; ownR += vw[j]*w;
-                if (p.contacts){ const double cw = contactW(d, 0.5*(scale[j] + sc)); c1[j] += sg*cw; ownC += cw; }
-            }
-            if (add){ r1.push_back(ownR); c1.push_back(ownC); }
-            else { r1[gone] = r1.back(); r1.pop_back(); c1[gone] = c1.back(); c1.pop_back(); }
-            const double e1 = energy(h1, r1, c1), dE = n*(e1 - e0);
-            if (dE > 0 && u01(gen) >= std::exp(-dE/T)) continue;
-            taken[add]++; changed = true; h.swap(h1); rho.swap(r1); con.swap(c1); e0 = e1;
-            if (add){
-                n++; for (int k = 0; k < 3; k++){ x.push_back(y[k]); v.push_back(std::sqrt(T)*gauss(gen)); fPair.push_back(0); fData.push_back(0); fCap.push_back(0); fEmpty.push_back(0); }
-                scale.push_back(sc); vol.push_back(vNew); vw.push_back(vwNew);
-            } else {
-                n--;
-                for (auto * a : {&x, &v, &fPair, &fData, &fCap, &fEmpty}){ a->resize(3*(size_t)(n + 1), 0.0); for (int k = 0; k < 3; k++) (*a)[3*gone + k] = (*a)[3*n + k]; a->resize(3*(size_t)n); }
-                for (auto * a : {&scale, &vol, &vw}){ (*a)[gone] = (*a)[n]; a->resize(n); }
-                if (anA == n) anA = gone; if (anB == n) anB = gone;        // the last bead moved into the gap
-            }
-        }
-        if (changed){ xBuilt.clear(); setQuantiles(); updateCapture((double)p.capture/s); forces(); }
-    };
-
     unsigned long end = total, bodySize = 0;                    // the hold runs on until one piece (at most 2 x hold)
     for (unsigned long step = 0; step < end; step++){
         const double T = (step < p.coolSteps) ? p.T0*std::pow((double)p.T1/p.T0, (double)step/p.coolSteps) : p.T1;
@@ -869,15 +899,15 @@ GasMDResult GasMD::run(){
             v[k] = c1*v[k] + noise*gauss(gen);                      // O
             x[k] += 0.5*dt*v[k];                                    // A
         }
-        forces();
+        computeForces();
         for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += 0.5*dt*f[k];   // B
         if ((step + 1) % p.captureEvery == 0) bodySize = updateCapture((double)p.capture/s);
         if (step + 1 == end && bodySize < n && end < total + p.holdSteps) end += p.captureEvery;
         if ((step + 1) % p.dataEvery == 0){                         // data impulse at the block boundary
-            computeData(); reachForce();
+            computeDataForce(); reachPush(fData);
             for (size_t k = 0; k < 3*(size_t)n; k++) v[k] += kick*fData[k];
         }
-        if (freeN && step < p.coolSteps && (step + 1) % 40 == 0) changeBeads(T);
+        if (freeN && step < p.coolSteps && (step + 1) % 40 == 0) tryBeadChanges(T);
         if ((step + 1) % 100 == 0) removeDrift();
 
         if (snapEvery && step % snapEvery == 0) record(step, T);
@@ -921,13 +951,17 @@ GasMDResult GasMD::run(){
     }
     res.dataFile = pData->getFilename(); res.dataRg = pData->getRg(); res.dmax = pData->getDmax();
     res.porodVolume = pData->getVolume(); res.binWidth = binWidth; res.bins = maxbin;
+    { unsigned int a, b; res.longestPair = longestPair(a, b); }
+    res.lastBinReach = reachL; res.reachPushes = reachPushes; res.removalVetoes = reachVetoes;
+    res.additions = taken[1]; res.removals = taken[0];
+    if (anchored) res.anchorDistance = pairDistance(anA, anB);
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (freeN && p.verbose)
         printf("  GAS MD FREE N  %u -> %u (limits %u..%u)  additions %lu of %lu  removals %lu of %lu  (no room %lu, at a limit %lu)\n",
                nStart, n, nLow, nHigh, taken[1], tried[1], taken[0], tried[0], noRoom, atLimit);
-    if (anchored && p.verbose){ double q = 0; for (int k = 0; k < 3; k++) q += (x[3*anA+k]-x[3*anB+k])*(x[3*anA+k]-x[3*anB+k]);
-        printf("  GAS MD DMAX SPRING  end: %.2f A apart (dmax %.2f), contacts %u and %u\n", std::sqrt(q), dmaxA, anA < cont.size() ? cont[anA] : 0u, anB < cont.size() ? cont[anB] : 0u); }
-    if (p.verbose){ unsigned int a, b; printf("  GAS MD LAST BIN  longest pair %.2f A (last bin beyond %.2f A)  reach pushes %lu  removals vetoed %lu\n", longest(a, b), reachL, reachPushes, reachVetoes); }
+    if (anchored && p.verbose)
+        printf("  GAS MD DMAX SPRING  end: %.2f A apart (dmax %.2f), contacts %u and %u\n", res.anchorDistance, dmaxA, anA < cont.size() ? cont[anA] : 0u, anB < cont.size() ? cont[anB] : 0u);
+    if (p.verbose) printf("  GAS MD LAST BIN  longest pair %.2f A (last bin beyond %.2f A)  reach pushes %lu  removals vetoed %lu\n", res.longestPair, reachL, reachPushes, reachVetoes);
     if (p.verbose)
         printf("  GAS MD MODEL  atoms %u of %u (clusters %u)  score %.4E  empty bins %u  Rg %.2f (data %.2f)  contacts/atom %.2f  %.0f s\n",
                res.finalN, n, cl, res.score, res.emptyBins, res.rg, res.dataRg, res.contactsPerAtom, res.seconds);

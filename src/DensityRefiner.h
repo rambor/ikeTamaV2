@@ -125,6 +125,10 @@ public:
     // model I(q) (scaled, with background) of a density on the support points
     std::vector<double> modelIntensity(const std::vector<double> &rho) const;
     double selectionThreshold() const;                 // chi2_free limit used for the choice
+    // the lambda rule, on its own (tests): the chi2_free limit min + 2 sqrt(2 / nFree) x max(min, 1), and the index of
+    // the largest lambda whose chi2_free is within it (0 when the lists are empty)
+    static double selectionLimit(double minChiFree, unsigned int nFree);
+    static size_t chooseLambda(const std::vector<double> &lambdas, const std::vector<double> &chiFree, unsigned int nFree);
 
 private:
     struct State {                                     // everything one annealing run changes

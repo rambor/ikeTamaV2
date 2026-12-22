@@ -326,12 +326,24 @@ std::vector<double> Refiner::modelIntensity(const std::vector<double> &rho) cons
     return Ic;
 }
 
+// noise of chi2 (reduced) over N_free points: sqrt(2/N_free) x its expected value. Below 1 the expected value is
+// taken as 1 (Dec 21: a ratio of two chi2 far below 1 is not significant; with min x (1 + ...) dsDNA at chi2 ~0.005
+// chose lambda 0, a scattered map, where lambda 3-30 fit as well and match the crystal)
+double Refiner::selectionLimit(double minChiFree, unsigned int nFree){
+    return minChiFree + 2.0*std::sqrt(2.0/std::max(1u, nFree))*std::max(minChiFree, 1.0);
+}
+
+size_t Refiner::chooseLambda(const std::vector<double> &lambdas, const std::vector<double> &chiFree, unsigned int nFree){
+    double mn = 1e300; for (double c : chiFree) mn = std::min(mn, c);
+    const double thr = selectionLimit(mn, nFree);
+    size_t chosen = 0; double chosenL = -1;
+    for (size_t l = 0; l < lambdas.size() && l < chiFree.size(); l++) if (chiFree[l] <= thr && lambdas[l] > chosenL){ chosenL = lambdas[l]; chosen = l; }
+    return chosen;
+}
+
 double Refiner::selectionThreshold() const {
     double mn = 1e300; for (auto &r : lambdaResults) mn = std::min(mn, r.chiF);
-    // noise of chi2 (reduced) over N_free points: sqrt(2/N_free) x its expected value. Below 1 the expected value is
-    // taken as 1 (Dec 21: a ratio of two chi2 far below 1 is not significant; with min x (1 + ...) dsDNA at chi2 ~0.005
-    // chose lambda 0, a scattered map, where lambda 3-30 fit as well and match the crystal)
-    return mn + 2.0*std::sqrt(2.0/std::max(1u, D.freeCount()))*std::max(mn, 1.0);
+    return selectionLimit(mn, D.freeCount());
 }
 
 // ------------------------------------------------------------------ snapshots (JSON lines, for animation)
@@ -484,8 +496,8 @@ void Refiner::run(){
 
     // choice: largest lambda whose chi2 free is within noise of the best
     const double thr = selectionThreshold();
-    chosenIndex = 0; double chosenL = -1;
-    for (int l=0; l<L; l++) if (lambdaResults[l].chiF <= thr && lambdaResults[l].lambda > chosenL){ chosenL = lambdaResults[l].lambda; chosenIndex = l; }
+    { std::vector<double> ls, cf; for (auto &r : lambdaResults){ ls.push_back(r.lambda); cf.push_back(r.chiF); }
+      chosenIndex = chooseLambda(ls, cf, D.freeCount()); }
     if (opt.verbose){
         printf("  densrefine lambda ladder (chi2 free limit %.3f = min + 2 sqrt(2/%u) x max(min, 1)):\n", thr, D.freeCount());
         for (int l=0; l<L; l++){ auto &r = lambdaResults[l];

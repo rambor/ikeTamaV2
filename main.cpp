@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
             ("gmdFreeN", po::bool_switch(&gmd.freeN), "GasMD optional free bead count: while the gas cools, beads are added or removed by Metropolis on the fit, between gmdNMin and gmdNMax x the starting count (default: fixed N)")
             ("gmdNMin", po::value<float>(&gmd.nMin)->default_value(gmd.nMin), "GasMD free bead count (with gmdFreeN): the floor x the starting count (default 0.6; adjustable, 0.4 the lowest tested)")
             ("gmdNMax", po::value<float>(&gmd.nMax)->default_value(gmd.nMax), "GasMD free bead count (with gmdFreeN): the ceiling x the starting count (default 1.2)")
-            ("gmdContact", po::bool_switch(&gmd.contacts), "GasMD experiment: add a ranked target for the contact count (beads within 1.3 x the summed radii, smoothed) relative to the model's mean, learned from bead models fitted to library P(r)s")
+            ("gmdContact", po::bool_switch(&gmd.contacts), "GasMD: add a ranked target for the contact count (beads within 1.15-1.45 x the summed radii, cosine switch) relative to the model's mean, learned from bead models fitted to library P(r)s (on in the validated setting, with --gmdSizes 0.8)")
             ("gmdSnapshots", po::value<unsigned int>(&gmdSnapshots)->default_value(gmdSnapshots), "hybrid: write the lattice levels and this many GasMD snapshots of each run to <prefix>_gmd_<run>_frames.pdb (one MODEL per frame)")
             ("rngSeed", po::value<unsigned long>(&rngSeed), "random seed (reproducible runs); default: from the clock")
             ("cemapLambda", po::value<float>(&cemapLambda)->default_value(cemapLambda), "with --cemap: use this single prior weight lambda instead of the ladder and its choice (< 0: ladder)")

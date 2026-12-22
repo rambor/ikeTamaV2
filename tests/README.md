@@ -24,6 +24,26 @@ Run from `build/` (the Example tests write there). Temporary files go to `testin
 * `CommandLine.cpp` — `src/CommandLine.h` (replaces boost::program_options): long/short/`=` forms, grouped switches,
   unique prefixes, defaults and `vm.count`, vector accumulation and positional, and the error cases.
 
+## GasMD tests (`GasMD.cpp`, src/GasMD.cpp: the off-lattice stage of `--gasMD`)
+* Unit (`GasMDUnit`, `GasMDFreeN`, `GasMDLastBin`, `GasMDSpring`, ~5 s):
+  * forces are minus the energy gradients (finite differences): pair terms (hard core, library histogram, contact
+    target) and the data term (KL and squared score, empty-bin pull), one and two bead sizes, the gaussian histogram;
+  * the fast vectorised data passes match the scalar pass; the smoothed score tracks ikeTama's hard score;
+  * free bead count: the count stays within `gmdNMin..gmdNMax` x the start, the two-size mix stays near one half, and the
+    per-bead arrays follow every addition and removal (forces checked again after 300 hot trials); fixed N never moves;
+  * last-bin check: the longest pair is pushed apart (2 x the data-force cap, on its two ends, outwards) only when short
+    of `(zeroBin - 1) x bin width`; the last bead beyond that reach is never removed;
+  * dmax spring: the anchors are the farthest pair, the force is minus the gradient, anchor 0 adds nothing;
+  * bad options throw (score, histogram, free-N limits, no starting model); `shareTarget` (unused, kept for reference).
+* Regression (`RegressionGasMD`, ~40 s): BSA settles into one body with the data's Rg and no empty bin; a seed
+  reproduces its model; DNA free N at floor 0.4 keeps every bin up to dmax for seeds 1-6 at 4 threads (without the
+  last-bin check seed 3 ends with the last bin empty); the dmax spring holds its pair within 5% of dmax.
+* `DataToDensrefine.cpp` `DensrefineLambda`: the lambda rule (`Refiner::selectionLimit`, `chooseLambda`): the old rule
+  when min chi2 free >= 1; below 1 the noise is taken as at 1, so dsDNA (all chi2 << 1) chooses lambda 30, not 0.
+
+Note: release builds use `-ffast-math`; moving code between functions changes the last bits and, through the MD, the
+models. To check that a refactor keeps the logic, build old and new with `-fno-fast-math -ffp-contract=off` and compare.
+
 ## Fixtures added
 * `BSA_b_v2_pr.dat`, `BSA_b_v2_sx.dat` — current SCATTER output (dmax 88, qmax 0.354396, 10 bins of pi/qmax).
 * `BSA_b_v1_pr.dat` — earlier SCATTER output (dmax 90.5, 10 bins, dmax qmax/pi = 10.68).

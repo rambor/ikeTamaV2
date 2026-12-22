@@ -151,3 +151,23 @@ TEST(DensrefineOptions, hydrationContrastFromElectronDensities){
     EXPECT_NEAR(R.hydrationContrast(), eta, 1e-9);
     EXPECT_NEAR(R.hydrationContrast(), 0.201, 2e-3);
 }
+
+TEST(DensrefineLambda, limitIsTheOldRuleAboveOneAndNotSmallerBelow){
+    using densrefine::Refiner;
+    for (double mn : {1.0, 1.7, 4.0}) EXPECT_NEAR(Refiner::selectionLimit(mn, 50), mn*(1.0 + 2.0*std::sqrt(2.0/50)), 1e-12);
+    EXPECT_NEAR(Refiner::selectionLimit(0.005, 50), 0.005 + 2.0*std::sqrt(2.0/50), 1e-12);   // noise as at chi2 = 1
+    EXPECT_NEAR(Refiner::selectionLimit(2.0, 0), 2.0*(1.0 + 2.0*std::sqrt(2.0)), 1e-12);      // no free points: N_free taken as 1
+}
+
+TEST(DensrefineLambda, choosesTheLargestLambdaWithinNoiseEvenWhenAllChi2AreSmall){
+    using densrefine::Refiner;
+    const std::vector<double> lambdas = {0, 1, 3, 10, 30, 100};
+    // dsDNA, Dec 21: every chi2 far below 1; the old rule (min x (1 + ...)) kept only lambda 0, a scattered map
+    const std::vector<double> dna = {0.005, 0.006, 0.012, 0.028, 0.044, 0.9};
+    EXPECT_EQ(Refiner::chooseLambda(lambdas, dna, 60), 4u);        // limit 0.005 + 0.37: lambda 30
+    // chi2 about 1: the larger lambdas fit worse than the noise allows
+    const std::vector<double> bsa = {1.02, 1.00, 1.01, 1.05, 1.9, 3.5};
+    EXPECT_EQ(Refiner::chooseLambda(lambdas, bsa, 60), 3u);        // limit 1.37: lambda 10
+    EXPECT_EQ(Refiner::chooseLambda({}, {}, 60), 0u);
+    EXPECT_EQ(Refiner::chooseLambda({10, 3}, {0.5, 0.5}, 60), 0u); // the largest lambda, not the last listed
+}
